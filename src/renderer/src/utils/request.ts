@@ -8,7 +8,7 @@ import { getMusicAuthCookie } from './musicAuth'
 
 type RequestConfig = AxiosRequestConfig & {
   handleAccessRestriction?: boolean
-  silentError?: boolean
+  silentError?: boolean | 'response'
 }
 
 setActivePinia(pinia)
@@ -33,6 +33,7 @@ function rejectRequest(
 ) {
   const restriction = config?.handleAccessRestriction && getAccessRestriction(source)
   if (restriction) return Promise.reject(new AccessRestrictionError(restriction, data))
+  if (config?.silentError === 'response') return Promise.reject(source)
   if (config?.silentError) return Promise.reject(data)
   const detail = data as { message?: string; msg?: string } | undefined
   message.error(detail?.message || detail?.msg || fallback)

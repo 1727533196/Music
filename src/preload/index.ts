@@ -6,6 +6,8 @@ import type { AudioCacheAPI } from '../shared/audioCache'
 import type { DesktopLyricsAPI, LyricPublisherAPI } from '../shared/desktopLyrics'
 import type { LocalMusicAPI } from '../shared/localMusic'
 import type { AudioOutputAPI } from '../shared/audioOutput'
+import type { PhoneRemoteAPI } from '../shared/phoneRemote'
+import type { StartupAPI } from '../shared/startup'
 
 const audioOutput: AudioOutputAPI = {
   getCurrent: () => ipcRenderer.invoke('audio-output:get-current'),
@@ -58,6 +60,25 @@ const desktopLyrics: DesktopLyricsAPI = {
   onState: (callback) => onLyric('desktop-lyrics:state', callback),
   onTrack: (callback) => onLyric('desktop-lyrics:track', callback),
   onClock: (callback) => onLyric('desktop-lyrics:clock', callback)
+}
+const phoneRemote: PhoneRemoteAPI = {
+  status: () => ipcRenderer.invoke('phone-remote:status'),
+  networks: () => ipcRenderer.invoke('phone-remote:networks'),
+  start: (address) => ipcRenderer.invoke('phone-remote:start', address),
+  stop: () => ipcRenderer.invoke('phone-remote:stop'),
+  regenerate: () => ipcRenderer.invoke('phone-remote:regenerate'),
+  disconnect: () => ipcRenderer.invoke('phone-remote:disconnect'),
+  getApproval: () => ipcRenderer.invoke('phone-remote:get-approval'),
+  answerApproval: (id, allow) => ipcRenderer.invoke('phone-remote:answer-approval', { id, allow }),
+  onApproval: (callback) => onLyric('phone-remote:approval', callback),
+  publish: (message) => ipcRenderer.send('phone-remote:publish', message),
+  complete: (id, result) => ipcRenderer.send('phone-remote:complete', id, result),
+  onCommand: (callback) => onLyric('phone-remote:command', callback),
+  onStatus: (callback) => onLyric('phone-remote:status-change', callback)
+}
+const startup: StartupAPI = {
+  getStatus: () => ipcRenderer.invoke('startup:status'),
+  setEnabled: (enabled) => ipcRenderer.invoke('startup:set-enabled', enabled)
 }
 const lyricPublisher: LyricPublisherAPI = {
   connect: () => ipcRenderer.invoke('desktop-lyrics:connect'),
@@ -112,6 +133,8 @@ try {
   contextBridge.exposeInMainWorld('audioCache', audioCache)
   contextBridge.exposeInMainWorld('localMusic', localMusic)
   contextBridge.exposeInMainWorld('audioOutput', audioOutput)
+  contextBridge.exposeInMainWorld('phoneRemote', phoneRemote)
+  contextBridge.exposeInMainWorld('startup', startup)
 } catch (error) {
   console.error(error)
 }

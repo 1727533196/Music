@@ -19,10 +19,12 @@ export default defineConfig({
   },
   renderer: {
     build: {
+      manifest: 'renderer-manifest.json',
       rollupOptions: {
         input: {
           index: resolve('src/renderer/index.html'),
-          desktopLyrics: resolve('src/renderer/desktop-lyrics.html')
+          desktopLyrics: resolve('src/renderer/desktop-lyrics.html'),
+          remote: resolve('src/renderer/remote.html')
         }
       }
     },

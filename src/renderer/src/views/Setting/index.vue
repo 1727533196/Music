@@ -12,12 +12,15 @@ import ShortcutSettings from './components/ShortcutSettings.vue'
 import ServerSettings from './components/ServerSettings.vue'
 import PlaybackSettings from './components/PlaybackSettings.vue'
 import DesktopLyricSettings from './components/DesktopLyricSettings.vue'
+import PhoneRemoteSettings from './components/PhoneRemoteSettings.vue'
+import StartupSettings from './components/StartupSettings.vue'
 
 const route = useRoute()
 const router = useRouter()
 const desktop = isElectron()
 const tabs = [
   { id: 'appearance', label: '外观与歌词', icon: 'mdi-palette-outline' },
+  ...(desktop ? [{ id: 'phone-remote', label: '手机遥控', icon: 'mdi-cellphone' }] : []),
   { id: 'network', label: '网络与服务', icon: 'mdi-wifi' },
   { id: 'playback', label: '音质与缓存', icon: 'mdi-music-box-outline' },
   { id: 'shortcuts', label: '快捷键', icon: 'mdi-keyboard-outline' },
@@ -33,9 +36,9 @@ watch(activeTab, async () => {
   const container = page.value?.closest<HTMLElement>('.body')
   if (container) container.scrollTop = 0
 })
-const selectTab = (id: string) => {
+const selectTab = async (id: string) => {
   if (activeTab.value === id) return
-  void router.replace({ query: { ...route.query, tab: id } })
+  await router.replace({ query: { ...route.query, tab: id } })
 }
 const navigateTabs = async (event: KeyboardEvent, index: number) => {
   let next = index
@@ -45,7 +48,7 @@ const navigateTabs = async (event: KeyboardEvent, index: number) => {
   else if (event.key === 'End') next = tabs.length - 1
   else return
   event.preventDefault()
-  selectTab(tabs[next].id)
+  await selectTab(tabs[next].id)
   await nextTick()
   tabButtons.value[next]?.focus()
 }
@@ -92,6 +95,16 @@ const navigateTabs = async (event: KeyboardEvent, index: number) => {
       <FontSettings />
     </section>
     <section
+      v-if="desktop"
+      v-show="activeTab === 'phone-remote'"
+      id="settings-panel-phone-remote"
+      role="tabpanel"
+      aria-labelledby="settings-tab-phone-remote"
+      class="settings-panel"
+    >
+      <PhoneRemoteSettings :active="activeTab === 'phone-remote'" />
+    </section>
+    <section
       id="settings-panel-network"
       v-show="activeTab === 'network'"
       role="tabpanel"
@@ -126,6 +139,7 @@ const navigateTabs = async (event: KeyboardEvent, index: number) => {
       aria-labelledby="settings-tab-general"
       class="settings-panel"
     >
+      <StartupSettings v-if="desktop" :active="activeTab === 'general'" />
       <SystemSettings :active="activeTab === 'general'" />
       <UpdateSettings v-if="desktop" />
       <Versions />

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import {
   CurrentItem,
+  type GetMusicDetailData,
   getCloudlyric,
   getDynamicCover,
   getIntelliganceList,
@@ -638,7 +639,11 @@ export const useMusicAction = defineStore('musicActionId', () => {
   }
 
   // 获取音乐url并播放
-  const getMusicUrlHandler = async (item: PlaybackTrack, i?: number) => {
+  const getMusicUrlHandler = async (
+    item: PlaybackTrack,
+    i?: number,
+    prepared?: Awaited<ReturnType<typeof resolveAudioSource>>
+  ) => {
     savePlaybackPosition()
     persistPlayback()
     changingTrack = true
@@ -658,7 +663,7 @@ export const useMusicAction = defineStore('musicActionId', () => {
       const local = isLocalTrack(item)
       const source = isLocalTrack(item)
         ? await resolveLocalSource(item)
-        : await resolveAudioSource(item.id, quality)
+        : prepared ?? (await resolveAudioSource(item.id, quality))
       if (requestId !== sourceRequestId || (!local && quality !== settings.state.audioQuality)) {
         if (requestId === sourceRequestId) lyricLoading.value = false
         return false
@@ -762,6 +767,33 @@ export const useMusicAction = defineStore('musicActionId', () => {
       return false
     }
   }
+  const playRemotePlaylist = async (
+    list: CurrentItem & { tracks: GetMusicDetailData[] },
+    item: GetMusicDetailData,
+    stillAllowed: () => boolean
+  ) => {
+    const revision = sourceRequestId
+    const quality = settings.state.audioQuality
+    const previousQueue = state.runtimeList
+    try {
+      // 先确认歌曲可播放，避免加载失败时清空原队列或打断当前歌曲。
+      const source = await resolveAudioSource(item.id, quality)
+      if (
+        !stillAllowed() ||
+        revision !== sourceRequestId ||
+        previousQueue !== state.runtimeList ||
+        quality !== settings.state.audioQuality
+      )
+        return false
+      updateRuntimeList(
+        list,
+        list.tracks.map((track) => track.id)
+      )
+      return getMusicUrlHandler(item, undefined, source)
+    } catch {
+      return false
+    }
+  }
   const localQueue = (tracks: LocalTrack[]): PlaybackQueue => ({
     id: 'local:library',
     name: '本地音乐',
@@ -851,7 +883,7 @@ export const useMusicAction = defineStore('musicActionId', () => {
     if (state.index > state.runtimeIds.length - 1) {
       return
     }
-    getMusicUrlHandler(state.runtimeList!.tracks[state.index])
+    return getMusicUrlHandler(state.runtimeList!.tracks[state.index])
   }
   // 切换歌曲
   const cutSongHandler = (target: boolean) => {
@@ -869,18 +901,16 @@ export const useMusicAction = defineStore('musicActionId', () => {
         }
         if (count === length - 1) return
       }
-      getMusicUrlHandler(state.runtimeList!.tracks[state.index])
-      return
+      return getMusicUrlHandler(state.runtimeList!.tracks[state.index])
     }
     if (!target) {
       let i = state.lastIndexList.pop() ?? orderTarget(state.orderStatusVal)
       const previous = state.runtimeList.tracks[i]
       if (!previous || (isLocalTrack(previous) && previous.local.missing)) i = orderTarget(2)
       if (i < 0) return
-      getMusicUrlHandler(state.runtimeList!.tracks[i])
-      return
+      return getMusicUrlHandler(state.runtimeList!.tracks[i])
     }
-    playEnd()
+    return playEnd()
   }
   const registerMediaSessionHandlers = () => {
     if ('mediaSession' in navigator) {
@@ -959,6 +989,7 @@ export const useMusicAction = defineStore('musicActionId', () => {
     updateState,
     updateCurrentItem,
     updateRuntimeList,
+    playRemotePlaylist,
     getLyricHandler,
     getMusicUrlHandler,
     isMusicUrlExpired,

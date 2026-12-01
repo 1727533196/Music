@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useMusicAction } from '@/store/music'
+import { isElectron, isMacOs } from '@/utils'
 import LyricDisplay from './LyricDisplay.vue'
 import FlowBg from './FlowBg.vue'
 
@@ -9,6 +10,8 @@ const props = withDefaults(defineProps<{ modelValue: boolean; windowVisible?: bo
 })
 const emit = defineEmits(['update:modelValue'])
 const music = useMusicAction()
+const desktopWindow = isElectron()
+const macWindow = desktopWindow && isMacOs()
 const backgroundActive = ref(props.modelValue)
 const detailEl = ref<HTMLElement>()
 const closeButton = ref<HTMLButtonElement>()
@@ -114,8 +117,9 @@ const containFocus = (event: KeyboardEvent) => {
     <FlowBg class="detail-background" :bg="bg" :active="backgroundActive && windowVisible" />
     <div class="detail-scrim" />
     <div
-      class="detail-drag-region"
-      :class="{ 'window-container': modelValue }"
+      v-if="modelValue && desktopWindow"
+      class="detail-drag-region window-container"
+      :class="{ 'mac-window': macWindow }"
       aria-hidden="true"
     />
     <header class="detail-header">
@@ -177,7 +181,7 @@ const containFocus = (event: KeyboardEvent) => {
 }
 .detail-header {
   position: absolute;
-  z-index: 3;
+  z-index: 4;
   top: 34px;
   left: 26px;
   display: flex;
@@ -187,10 +191,12 @@ const containFocus = (event: KeyboardEvent) => {
 .detail-drag-region {
   position: absolute;
   z-index: 3;
-  top: 0;
-  left: 82px;
-  right: 140px;
+  inset: 0 0 auto;
   height: var(--app-header-height, 76px);
+  max-height: 76px;
+  &.mac-window {
+    left: 82px;
+  }
 }
 .detail-header-button {
   display: grid;

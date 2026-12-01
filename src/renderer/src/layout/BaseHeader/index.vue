@@ -13,8 +13,9 @@ const router = useRouter()
 const route = useRoute()
 const { maximize, unmaximize, minimize, close } = handle()
 const accountOpen = ref(false)
-const macWindow = isElectron() && isMacOs()
-const windowControls = isElectron() && !isMacOs()
+const desktopWindow = isElectron()
+const macWindow = desktopWindow && isMacOs()
+const windowControls = desktopWindow && !macWindow
 const libraryPaths = ['/library', '/play-list', '/lately', '/detail', '/user-cover']
 const activeSection = computed(() => {
   if (libraryPaths.includes(route.path)) return '/library'
@@ -89,12 +90,12 @@ watch(
     class="base-header"
     :class="{
       'mac-window': macWindow,
-      'window-container': !flags.isOpenDetail,
+      'window-container': desktopWindow && !flags.isOpenDetail,
       'detail-open': flags.isOpenDetail
     }"
   >
     <div class="header-inner">
-      <div class="history-controls no-drag" aria-label="浏览历史">
+      <div class="history-controls" aria-label="浏览历史">
         <button
           class="icon-button"
           type="button"
@@ -114,19 +115,19 @@ watch(
           <el-icon :size="19"><ArrowRight /></el-icon>
         </button>
       </div>
-      <nav class="primary-navigation no-drag" aria-label="主导航">
+      <nav class="primary-navigation" aria-label="主导航">
         <RouterLink
           v-for="item in navigation"
           :key="item.path"
           :to="item.path"
-          class="navigation-link"
+          class="navigation-link no-drag"
           :class="{ active: activeSection === item.path }"
           :aria-current="activeSection === item.path ? 'page' : undefined"
           >{{ item.label }}</RouterLink
         >
       </nav>
       <Search class="header-search no-drag" />
-      <div class="account-controls no-drag">
+      <div class="account-controls">
         <button
           class="icon-button settings-button"
           :class="{ 'is-current': route.path === '/setting' }"

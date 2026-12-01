@@ -12,8 +12,15 @@ interface Props {
     level: number
   }
   location: string
+  showFollow?: boolean
+  loggedIn?: boolean
+  followPending?: boolean
+  followDisabled?: boolean
+  followError?: string
 }
 const props = defineProps<Props>()
+const emit = defineEmits<{ 'toggle-follow': [] }>()
+const isFollowed = computed(() => props.loggedIn && props.userInfo.followed === true)
 const followingCount = computed(() => props.userInfo.follows ?? props.userInfo.newFollows)
 const connectionsRoute = (type: 'following' | 'followers') => ({
   name: 'follow',
@@ -41,7 +48,23 @@ watch(
     </div>
     <div class="user-info">
       <p class="eyebrow">个人主页</p>
-      <h1>{{ userInfo.nickname || '音乐听众' }}</h1>
+      <div class="profile-title">
+        <h1>{{ userInfo.nickname || '音乐听众' }}</h1>
+        <button
+          v-if="showFollow"
+          type="button"
+          class="profile-follow-button"
+          :class="{ 'is-followed': isFollowed }"
+          :disabled="followDisabled || followPending"
+          :aria-busy="followPending"
+          @click="emit('toggle-follow')"
+        >
+          {{
+            followPending ? '处理中…' : !loggedIn ? '登录后关注' : isFollowed ? '取消关注' : '关注'
+          }}
+        </button>
+      </div>
+      <p v-if="followError" class="profile-follow-error" role="status">{{ followError }}</p>
       <div
         v-if="identify.level != null || identify.imageDesc || (location && location !== '未知')"
         class="user-meta"
@@ -107,14 +130,55 @@ watch(
 .user-info {
   flex: 1;
   min-width: 0;
+}
+.profile-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 10px;
   h1 {
-    margin: 0 0 10px;
+    min-width: 0;
+    margin: 0;
     color: var(--app-text);
     font-size: var(--app-title-size);
     font-weight: 650;
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
+}
+.profile-follow-button {
+  min-height: 32px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--app-on-accent);
+  background: var(--app-accent);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  &.is-followed {
+    border-color: var(--app-border);
+    color: var(--app-text);
+    background: var(--app-surface);
+  }
+  &:hover:not(:disabled) {
+    filter: brightness(0.92);
+  }
+  &:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: 3px;
+  }
+}
+.profile-follow-error {
+  margin: 0 0 10px;
+  color: var(--app-danger-text);
+  font-size: 12px;
 }
 .eyebrow {
   margin-bottom: 7px;

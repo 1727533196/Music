@@ -352,9 +352,8 @@ function retryHome() {
   retryAttempt = 0
   void refreshFailed()
 }
-function onReconnect() {
-  // 返回窗口/标签页时重新拉取，缓存只用于首屏，不当作刷新冷却。
-  // focus、visibilitychange 连续到达时合并到当前请求，避免重复拉取。
+function refreshHomeOnReturn() {
+  // 应用内返回首页或网络恢复才刷新；切换系统窗口不代表需要刷新。
   if (!active || !pageActive.value || document.hidden || homeLoading.value || mixLoading.value)
     return
   needsMixRefresh = true
@@ -364,9 +363,6 @@ function onReconnect() {
     pendingPersonal.add('recent')
   }
   retryHome()
-}
-function onVisibilityChange() {
-  if (!document.hidden) onReconnect()
 }
 watch(
   () => [settings.state.baseUrl, user.isLogin ? user.profile.userId : null] as const,
@@ -427,9 +423,7 @@ watch(
 )
 let disposeServerStatus: (() => void) | undefined
 onMounted(() => {
-  window.addEventListener('online', onReconnect)
-  window.addEventListener('focus', onReconnect)
-  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('online', refreshHomeOnReturn)
   disposeServerStatus = window.electron?.ipcRenderer.on(
     'server:status',
     (_event, status: { running: boolean }) => {
@@ -449,7 +443,7 @@ let hasActivated = false
 onActivated(() => {
   pageActive.value = true
   // 初次挂载已由账号监听加载；之后返回只更新数据，不重建页面。
-  if (hasActivated) onReconnect()
+  if (hasActivated) refreshHomeOnReturn()
   hasActivated = true
 })
 onDeactivated(() => {
@@ -462,9 +456,7 @@ onBeforeUnmount(() => {
   contextVersion++
   clearTimeout(retryTimer)
   disposeServerStatus?.()
-  window.removeEventListener('online', onReconnect)
-  window.removeEventListener('focus', onReconnect)
-  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('online', refreshHomeOnReturn)
 })
 </script>
 

@@ -20,6 +20,8 @@ import { initializeShortcuts } from '@/utils/shortcutKey'
 import { connectDeviceVolume } from '@/utils/deviceVolume'
 import { useSettings } from '@/store/settings'
 import { useDesktopLyrics } from '@/store/desktopLyrics'
+import { connectPhoneRemote } from '@/utils/phoneRemote'
+import PhoneRemoteApproval from '@/components/PhoneRemoteApproval.vue'
 import { useContextMenu } from './components/ContextMenu/useContextMenu'
 
 const audioInstance = ref<MusicPlayerInstanceType>()
@@ -35,6 +37,7 @@ const windowVisible = ref(true)
 let stopWindowVisibility: (() => void) | undefined
 let stopShortcuts: (() => void) | undefined
 let stopDeviceVolume: (() => void) | undefined
+let stopPhoneRemote: (() => void) | undefined
 const updates = useUpdates()
 const refresh = ref(0) // 登录完成后强制刷新组件
 const bodyRef = ref<HTMLElement | null>(null)
@@ -59,6 +62,7 @@ onMounted(() => {
   void updates.connect()
   if (audioInstance.value !== undefined) {
     window.$audio = audioInstance.value!
+    stopPhoneRemote = connectPhoneRemote()
     console.log('初始化全局$audio：', window.$audio)
   }
   stopDeviceVolume = connectDeviceVolume(store, () => audioInstance.value?.el)
@@ -113,11 +117,13 @@ onUnmounted(() => {
   stopPunchCardTimer()
   stopShortcuts?.()
   stopDeviceVolume?.()
+  stopPhoneRemote?.()
 })
 </script>
 
 <template>
   <UpdateNotice />
+  <PhoneRemoteApproval />
   <div id="opacity-bg" class="app-theme-background"></div>
   <div id="opacity-bg1" class="app-theme-background"></div>
   <MusicDetail v-model="flags.isOpenDetail" :window-visible="windowVisible" />

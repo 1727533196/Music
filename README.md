@@ -24,13 +24,36 @@
 ## 界面预览
 
 <p align="center">
+  <img src="docs/screenshots/recommendations.png" alt="Tinglan 推荐首页，展示每日推荐与最近播放" width="100%" />
+</p>
+<p align="center"><sub>推荐首页 · 每日推荐与最近播放</sub></p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/lyrics-make-a-move.png" alt="播放 Make A Move 时的逐字歌词与紫色流体背景" width="100%" />
+      <br /><sub>逐字歌词 · Make A Move</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/lyrics-stay.png" alt="播放 STAY 时的逐字歌词与蓝绿色流体背景" width="100%" />
+      <br /><sub>逐字歌词 · STAY</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/library.png" alt="Tinglan 资料库中的歌单封面网格" width="100%" />
+</p>
+<p align="center"><sub>资料库 · 歌单浏览</sub></p>
+
+<details>
+<summary>展开旧版界面截图</summary>
+
+<p align="center">
   <img src="public/demo-images/img_2.png" alt="播放详情：专辑封面、同步歌词与背景配色" width="100%" />
 </p>
 
 <p align="center"><sub>播放详情 · 专辑封面与同步歌词</sub></p>
-
-<details>
-<summary>展开更多界面</summary>
 
 <table>
   <tr>
@@ -169,6 +192,8 @@ pnpm installer:build:win
 脚本依次构建 API 服务可执行文件、音乐主应用与安装器，最终产物位于 `dist/installer/`。
 
 对外分发 macOS DMG 前，在构建机的钥匙串中导入带私钥的 **Developer ID Application** 证书，并设置 `APPLE_KEYCHAIN_PROFILE` 为已通过 `xcrun notarytool store-credentials` 保存的凭据名称。构建完成后，用 `syspolicy_check distribution` 检查主应用和安装器的签名及公证票据。
+
+Windows 正式打包只生成主程序目录，再压缩成一个自定义安装包。仅测试播放器或安装器时，运行 `pnpm installer:build:win:test`：它重新构建主程序和安装器，复用已构建的 API 服务，产物为 `dist/installer-test/Tinglan-test-x64.exe`，不覆盖正式包，也不生成在线更新清单。首次构建请使用全量命令；如果修改了 API 服务，先运行 `pnpm server:build:win`。
 
 Windows 在线更新使用 GitHub Releases 托管安装包和 `version.json`，无需另建后端。构建更新包可运行 `pnpm update:build:win`，发布步骤见 [在线更新说明](docs/updates.md)。
 

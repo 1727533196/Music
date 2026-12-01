@@ -185,8 +185,8 @@ export const getLikeMusicListIds = (uid: number) =>
   )
 
 // 获取用户歌单信息
-export const getUserPlayList = (uid: number) =>
-  request<{ uid: string }, GetUserPlayListRes>(`/user/playlist?uid=${uid}`, 'get')
+export const getUserPlayList = (uid: number, options?: { silentError?: boolean }) =>
+  request<{ uid: string }, GetUserPlayListRes>(`/user/playlist?uid=${uid}`, 'get', options)
 
 // 获取歌单所有歌曲   最多只能获取十首
 export const getUserPlayListMusic = (id: number) =>
