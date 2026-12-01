@@ -1,13 +1,12 @@
 <div align="center">
 
-  <h1>Music</h1>
-  <p><strong>音乐、歌词，还有属于你的歌单。</strong></p>
+  <h1>Tinglan</h1>
   <p>基于 Vue 3 与 Electron 的音乐桌面应用，支持网易云音乐、逐字歌词和流体背景。</p>
 
   <p>
     <a href="https://vuejs.org/"><img src="https://img.shields.io/badge/Vue-3-42b883?style=flat-square" alt="Vue 3" /></a>
     <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5-3178c6?style=flat-square" alt="TypeScript 5" /></a>
-    <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-31-47848f?style=flat-square" alt="Electron 31" /></a>
+    <a href="https://www.electronjs.org/"><img src="https://img.shields.io/badge/Electron-45-47848f?style=flat-square" alt="Electron 45" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-a3a3a3?style=flat-square" alt="MIT License" /></a>
   </p>
 
@@ -24,38 +23,27 @@
 ## 界面预览
 
 <p align="center">
-  <img src="public/demo-images/img_2.png" alt="播放详情：专辑封面、同步歌词与背景配色" width="100%" />
+  <img src="docs/screenshots/recommendations.png" alt="Tinglan 推荐首页，展示每日推荐与最近播放" width="100%" />
 </p>
-
-<p align="center"><sub>播放详情 · 专辑封面与同步歌词</sub></p>
-
-<details>
-<summary>展开更多界面</summary>
+<p align="center"><sub>推荐首页 · 每日推荐与最近播放</sub></p>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="public/demo-images/img_0.png" alt="我喜欢的音乐与歌曲列表" width="100%" />
-      <br /><sub>我喜欢的音乐</sub>
+      <img src="docs/screenshots/lyrics-make-a-move.png" alt="播放 Make A Move 时的逐字歌词与紫色流体背景" width="100%" />
+      <br /><sub>逐字歌词 · Make A Move</sub>
     </td>
     <td width="50%" align="center">
-      <img src="public/demo-images/img_1.png" alt="个人主页与创建的歌单" width="100%" />
-      <br /><sub>个人主页</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <img src="public/demo-images/img_3.png" alt="根据歌曲封面配色的歌词界面" width="100%" />
-      <br /><sub>歌词与背景配色</sub>
-    </td>
-    <td align="center">
-      <img src="public/demo-images/img_5.png" alt="歌单详情与歌曲操作" width="100%" />
-      <br /><sub>歌单详情</sub>
+      <img src="docs/screenshots/lyrics-stay.png" alt="播放 STAY 时的逐字歌词与蓝绿色流体背景" width="100%" />
+      <br /><sub>逐字歌词 · STAY</sub>
     </td>
   </tr>
 </table>
 
-</details>
+<p align="center">
+  <img src="docs/screenshots/library.png" alt="Tinglan 资料库中的歌单封面网格" width="100%" />
+</p>
+<p align="center"><sub>资料库 · 歌单浏览</sub></p>
 
 ## 功能一览
 
@@ -75,7 +63,7 @@
 
 ### 环境准备
 
-- **Node.js**：20 或更高版本，推荐 22 LTS。
+- **Node.js**：22.12 或更高版本。
 - **pnpm**：项目使用 `10.33.2`，与 `package.json` 中的 `packageManager` 保持一致。
 - **API 服务**：使用 [NeteaseCloudMusicApi Enhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced)，也可连接已部署的兼容服务。
 
@@ -148,7 +136,7 @@ VITE_URL=http://127.0.0.1:3000
 
 ### 带本地 API 服务的安装器
 
-项目提供独立的图形化安装器，支持 **macOS arm64** 与 **Windows x64**。构建前保持以下目录结构：
+项目提供独立的图形化安装器，支持 **macOS 13 及以上（Apple Silicon）** 与 **Windows x64**。构建前保持以下目录结构：
 
 ```text
 workspace/
@@ -167,6 +155,12 @@ pnpm installer:build:win
 ```
 
 脚本依次构建 API 服务可执行文件、音乐主应用与安装器，最终产物位于 `dist/installer/`。
+
+对外分发 macOS DMG 前，在构建机的钥匙串中导入带私钥的 **Developer ID Application** 证书，并设置 `APPLE_KEYCHAIN_PROFILE` 为已通过 `xcrun notarytool store-credentials` 保存的凭据名称。构建完成后，用 `syspolicy_check distribution` 检查主应用和安装器的签名及公证票据。
+
+Windows 正式打包只生成主程序目录，再压缩成一个自定义安装包。仅测试播放器或安装器时，运行 `pnpm installer:build:win:test`：它重新构建主程序和安装器，复用已构建的 API 服务，产物为 `dist/installer-test/Tinglan-test-x64.exe`，不覆盖正式包，也不生成在线更新清单。首次构建请使用全量命令；如果修改了 API 服务，先运行 `pnpm server:build:win`。
+
+Windows 在线更新使用 GitHub Releases 托管安装包和 `version.json`，无需另建后端。构建更新包可运行 `pnpm update:build:win`，发布步骤见 [在线更新说明](docs/updates.md)。
 
 ## 项目结构
 
@@ -223,7 +217,7 @@ node node_modules/electron/install.js
 
 | 层级       | 技术                                    |
 | ---------- | --------------------------------------- |
-| 桌面运行时 | Electron 31                             |
+| 桌面运行时 | Electron 45                             |
 | 页面与状态 | Vue 3 · TypeScript · Vue Router · Pinia |
 | UI 与样式  | Vuetify · Element Plus · Less           |
 | 动画与图形 | GSAP · Three.js                         |

@@ -7,10 +7,30 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()]
   },
   preload: {
-    plugins: [externalizeDepsPlugin()]
+    plugins: [externalizeDepsPlugin()],
+    build: {
+      rollupOptions: {
+        input: {
+          index: resolve('src/preload/index.ts'),
+          desktopLyrics: resolve('src/preload/desktopLyrics.ts')
+        }
+      }
+    }
   },
   renderer: {
+    build: {
+      manifest: 'renderer-manifest.json',
+      rollupOptions: {
+        input: {
+          index: resolve('src/renderer/index.html'),
+          desktopLyrics: resolve('src/renderer/desktop-lyrics.html'),
+          remote: resolve('src/renderer/remote.html')
+        }
+      }
+    },
     server: {
+      port: 8089,
+      strictPort: true,
       watch: {
         usePolling: process.platform === 'darwin',
         interval: 300

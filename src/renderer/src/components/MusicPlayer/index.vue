@@ -3,7 +3,7 @@ import { ref, onMounted, onUnmounted, nextTick, reactive, UnwrapRef, watch } fro
 import { useUserInfo } from '@/store'
 import { useMusicAction } from '@/store/music'
 import ProgressBar from '@/components/MusicPlayer/ProgressBar.vue'
-import { GetMusicDetailData } from '@/api/musicList'
+import { isLocalTrack, type PlaybackTrack, type TrackId } from '@/utils/playbackTrack'
 import DetailLeft from '@/components/MusicPlayer/DetailLeft.vue'
 import DetailCenter from '@/components/MusicPlayer/DetailCenter.vue'
 import DetailRight from '@/components/MusicPlayer/DetailRight.vue'
@@ -14,7 +14,10 @@ import '@lrc-player/core/dist/style.css'
 import Player from '@lrc-player/core'
 import { useFlags } from '@/store/flags'
 import { reloadAudioSource } from '@/utils/musicSource'
-import { ElMessage } from 'element-plus'
+import { message } from '@/utils/message'
+import { useSettings } from '@/store/settings'
+import { connectDesktopLyrics } from '@/utils/desktopLyrics'
+import { playbackSeconds, sameAudioSource } from '@/utils/playbackPosition'
 
 const orderStatus = ['icon-xihuan5', 'icon-xunhuan', 'icon-suijibofang', 'icon-danquxunhuan']
 type userAudio = {
@@ -36,8 +39,8 @@ export interface MusicPlayerInstanceType {
 }
 interface Props {
   src: string
-  ids?: number[]
-  songs: GetMusicDetailData
+  ids?: TrackId[]
+  songs: PlaybackTrack
 }
 const store = useUserInfo()
 const props = defineProps<Props>()
@@ -45,18 +48,30 @@ const emit = defineEmits(['playEnd', 'cutSong'])
 const isPlay = ref(false)
 const audio = ref<userAudio>()
 const music = useMusicAction()
+const settings = useSettings()
 const flags = useFlags()
 const transitionIsPlay = ref(false)
-const { addListener, executeListener, pauseSomethingListener } = useListener(audio)
+let stopDesktopLyrics: (() => void) | undefined
+const { addListener, executeListener } = useListener(audio)
 const { getPlayListDetailFn } = usePlayList()
 const player = new Player({
   click
 })
-function click(time: number, index: number) {
+function click(time: number) {
   setPlaybackTime(time)
+  if (!isPlay.value) {
+    void play()
+  }
 }
 function seeked() {
-  if (timeState.stop || !isPlay.value || !music.state.lyric?.length) return
+  applyRestoredPosition()
+  if (
+    timeState.stop ||
+    !isPlay.value ||
+    !music.state.lyric?.length ||
+    music.state.lyric.notSupportedScroll
+  )
+    return
   player.syncIndex()
 }
 let originPlay: HTMLMediaElement['play']
@@ -78,11 +93,29 @@ watch(
   () => {
     cancelPendingPlay()
     resumeTime = null
+    timeState.stop = true
   }
 )
 
+watch(
+  () => props.src,
+  () => {
+    music.mediaDuration = 0
+  },
+  { flush: 'sync' }
+)
+
 function setPlaybackTime(time: number) {
-  if (resumeTime !== null) {
+  if (!Number.isFinite(time) || time < 0) return
+  if (music.pendingPosition) {
+    music.replacePositionRestore(time)
+    time = music.pendingPosition?.time ?? time
+  }
+  if (
+    resumeTime !== null ||
+    !audio.value?.readyState ||
+    audio.value.currentSrc !== music.state.musicUrl
+  ) {
     resumeTime = time
     music.state.currentTime = time
   }
@@ -93,8 +126,69 @@ function setPlaybackTime(time: number) {
   }
 }
 
+// 恢复只负责定位，不调用 play；按歌曲和实际资源校验，过期媒体事件不能覆盖新歌。
+function updateMediaDuration() {
+  const element = audio.value
+  if (
+    element &&
+    sameAudioSource(element.currentSrc, music.state.musicUrl) &&
+    Number.isFinite(element.duration) &&
+    element.duration > 0
+  )
+    music.mediaDuration = element.duration
+}
+function applyRestoredPosition() {
+  updateMediaDuration()
+  const pending = music.pendingPosition
+  const element = audio.value
+  if (!pending || !element) return
+  timeState.stop = true
+  if (
+    pending.id !== props.songs.id ||
+    pending.id !== music.state.songs.id ||
+    !sameAudioSource(element.currentSrc, props.src) ||
+    !sameAudioSource(element.currentSrc, music.state.musicUrl) ||
+    element.readyState < 1
+  )
+    return
+  const target = playbackSeconds(pending.time, element.duration)
+  music.state.currentTime = target
+  try {
+    if (Math.abs(element.currentTime - target) > 0.05) element.currentTime = target
+    if (!element.seeking && Math.abs(element.currentTime - target) <= 0.05) {
+      music.completePositionRestore(pending.token)
+      timeState.stop = false
+      music.savePlaybackPosition()
+    }
+  } catch {
+    /* 某些格式要等 loadeddata/canplay 才能 seek，保留目标以便下个事件重试。 */
+  }
+}
+function captureProgress() {
+  const element = audio.value
+  if (
+    !music.pendingPosition &&
+    element &&
+    !timeState.stop &&
+    sameAudioSource(element.currentSrc, music.state.musicUrl) &&
+    element.readyState >= 1
+  ) {
+    music.state.currentTime = element.ended
+      ? 0
+      : playbackSeconds(element.currentTime, element.duration)
+  }
+  music.savePlaybackPosition(!!element?.ended && !music.pendingPosition)
+  music.persistPlayback()
+}
+watch(() => [props.songs.id, props.src, music.pendingPosition?.token], applyRestoredPosition, {
+  flush: 'post'
+})
+
 onMounted(() => {
-  player.mount(document.querySelector('.lyric-container') as HTMLDivElement, audio.value)
+  window.addEventListener('beforeunload', captureProgress)
+  applyRestoredPosition()
+  stopDesktopLyrics = connectDesktopLyrics(audio.value!)
+  player.mount(document.querySelector('.lyric-container') as HTMLDivElement, audio.value!)
   originPlay = audio.value!.play as HTMLMediaElement['play']
   originPause = audio.value!.pause as HTMLMediaElement['pause']
   // 播放，音量过渡提高
@@ -102,13 +196,38 @@ onMounted(() => {
   // 音量过渡减少为0，然后暂停
   audio.value!.pause = pause
 
-  audio.value?.addEventListener('error', (event: any) => {
-    // console.log('event.target.error', event.target.error)
-    if (event.target.error.code === 4) {
+  audio.value?.addEventListener('error', () => {
+    if (isLocalTrack(music.state.songs) && !pendingPlay) {
+      music.state.musicUrlExpiresAt = 0
+      isPlay.value = false
+      transitionIsPlay.value = false
+      player.pause()
+      message.error('无法读取本地音频，请检查文件是否存在或格式是否受支持')
+      return
+    }
+    if (music.state.musicUrl.startsWith('tinglan-audio:')) {
+      music.state.musicUrlExpiresAt = 0
+      // 音质切换中的失败由切换流程处理，避免并发重载同一音频元素。
+      if (playController && !pendingPlay) return
+      const id = music.state.songs.id
+      void (pendingPlay || Promise.resolve()).then(() => {
+        if (
+          music.state.songs.id === id &&
+          (isPlay.value || !!audio.value?.oncanplay) &&
+          audio.value?.error &&
+          music.state.musicUrl.startsWith('tinglan-audio:')
+        ) {
+          resumeTime ??= audio.value.currentTime
+          void play()
+        }
+      })
     }
   })
 })
 onUnmounted(() => {
+  captureProgress()
+  window.removeEventListener('beforeunload', captureProgress)
+  stopDesktopLyrics?.()
   cancelPendingPlay()
   clearInterval(timer)
   player.uninstall()
@@ -116,6 +235,7 @@ onUnmounted(() => {
 
 function play(lengthen: boolean = false): Promise<undefined> {
   if (pendingPlay) return pendingPlay
+  playController?.abort()
   playbackRevision++
   clearInterval(timer)
   finishTransition?.()
@@ -132,7 +252,11 @@ function play(lengthen: boolean = false): Promise<undefined> {
   return task
 }
 
-async function startPlayback(lengthen: boolean, signal: AbortSignal): Promise<undefined> {
+async function startPlayback(
+  lengthen: boolean,
+  signal: AbortSignal,
+  retriedCache = false
+): Promise<undefined> {
   const element = audio.value!
   const songId = music.state.songs.id
   const isCurrent = () => !signal.aborted && music.state.songs.id === songId
@@ -140,10 +264,17 @@ async function startPlayback(lengthen: boolean, signal: AbortSignal): Promise<un
     const expired = music.isMusicUrlExpired()
     const restoring = expired || resumeTime !== null
     if (restoring) {
-      resumeTime ??= element.currentTime
+      resumeTime ??= music.state.load ? music.state.currentTime : element.currentTime
       timeState.stop = true
       element.oncanplay = null
-      if (expired && !(await music.refreshMusicUrl(signal))) return
+      if (
+        expired &&
+        !(await music.refreshMusicUrl(
+          signal,
+          !music.state.load && !!element.error && music.state.musicUrl.startsWith('tinglan-audio:')
+        ))
+      )
+        return
       if (!isCurrent()) return
       await nextTick()
       if (!isCurrent()) return
@@ -160,30 +291,93 @@ async function startPlayback(lengthen: boolean, signal: AbortSignal): Promise<un
     resumeTime = null
     timeState.stop = false
     music.state.currentTime = element.currentTime
-    if (music.state.lyric?.length) {
+    if (music.state.lyric?.length && !music.state.lyric.notSupportedScroll) {
       // 暂停期间也可能调整进度，恢复时统一按当前音频时间校准歌词。
-      player.syncIndex()
+      player.play()
     }
     transitionIsPlay.value = true
     await transitionVolume(store.volume, true, lengthen)
   } catch (error) {
     if (!isCurrent()) return
+    if (!retriedCache && music.state.musicUrl.startsWith('tinglan-audio:')) {
+      resumeTime ??= element.currentTime
+      try {
+        if (await music.refreshMusicUrl(signal, true))
+          return await startPlayback(lengthen, signal, true)
+      } catch {
+        /* 远程回退也失败时显示统一播放错误。 */
+      }
+      if (!isCurrent()) return
+    }
     isPlay.value = false
     transitionIsPlay.value = false
     player.pause()
     originPause.call(element)
     if (resumeTime !== null) music.state.musicUrlExpiresAt = 0
     console.error('恢复播放失败:', error)
-    ElMessage.error('播放失败，请稍后重试')
+    message.error(
+      isLocalTrack(music.state.songs)
+        ? '无法播放本地音频，请检查文件位置或音频格式'
+        : '播放失败，请稍后重试'
+    )
   }
   return undefined
 }
+
+watch(
+  () => settings.state.audioQuality,
+  async () => {
+    if (isLocalTrack(music.state.songs)) return
+    if (!audio.value || !music.state.songs.id || !music.state.musicUrl) return
+    const wasPlaying = isPlay.value
+    resumeTime ??= audio.value.currentTime
+    cancelPendingPlay()
+    finishTransition?.()
+    clearInterval(timer)
+    originPause.call(audio.value)
+    audio.value.oncanplay = null
+    player.pause()
+    transitionIsPlay.value = false
+    timeState.stop = true
+    const controller = new AbortController()
+    playController = controller
+    try {
+      if (!(await music.refreshMusicUrl(controller.signal))) return
+      await nextTick()
+      if (controller.signal.aborted) return
+      try {
+        await reloadAudioSource(audio.value, () => resumeTime ?? 0, controller.signal)
+      } catch (error) {
+        if (controller.signal.aborted || !music.state.musicUrl.startsWith('tinglan-audio:'))
+          throw error
+        if (!(await music.refreshMusicUrl(controller.signal, true))) return
+        await nextTick()
+        if (controller.signal.aborted) return
+        await reloadAudioSource(audio.value, () => resumeTime ?? 0, controller.signal)
+      }
+      if (controller.signal.aborted) return
+      music.state.currentTime = audio.value.currentTime
+      resumeTime = null
+      timeState.stop = false
+      if (playController === controller) playController = null
+      if (wasPlaying) void play()
+    } catch {
+      if (!controller.signal.aborted) {
+        isPlay.value = false
+        music.state.musicUrlExpiresAt = 0
+        message.error('切换音质失败，请重试播放')
+      }
+    } finally {
+      if (playController === controller) playController = null
+    }
+  }
+)
 
 function pause(isNeed: boolean = true, lengthen: boolean = false) {
   cancelPendingPlay()
   const revision = playbackRevision
   audio.value!.oncanplay = null
-  let volume = store.volume
+  const volume = store.volume
   // 是否需要更新暂停标识， 什么时候不需要，就比如切换下一首歌的时候:
   // 这个时候会先调用pause暂停上一首进行过渡，然后在调用play播放，这个时候就不需要更新暂停标识
   isNeed && (isPlay.value = false)
@@ -192,6 +386,7 @@ function pause(isNeed: boolean = true, lengthen: boolean = false) {
     player.pause()
     // 暂停时应该等待音量过渡完成在改变，让逐字歌词也有一个暂停过渡效果
     transitionIsPlay.value = false
+    captureProgress()
     return undefined
   })
 }
@@ -211,8 +406,9 @@ function transitionVolume(
     finishTransition = () => resolve(undefined)
     if (target) {
       timer = setInterval(() => {
-        audio.value!.volume = Math.min(audio.value!.volume + volume / playVolume, volume)
-        if (audio.value!.volume >= volume) {
+        const latest = Math.min(1, Math.max(0, Number(store.volume) || 0))
+        audio.value!.volume = Math.min(audio.value!.volume + latest / playVolume, latest)
+        if (audio.value!.volume >= latest) {
           resolve(undefined)
           clearInterval(timer)
         }
@@ -220,11 +416,11 @@ function transitionVolume(
       return
     }
     timer = setInterval(() => {
-      audio.value!.volume = Math.max(audio.value!.volume - volume / pauseVolume, 0)
+      audio.value!.volume = Math.max(audio.value!.volume - Math.max(volume / pauseVolume, 0.01), 0)
       if (audio.value!.volume <= 0) {
         clearInterval(timer)
         originPause.call(audio.value)
-        audio.value!.volume = volume
+        audio.value!.volume = Math.min(1, Math.max(0, Number(store.volume) || 0))
         resolve(undefined)
       }
     }, 50)
@@ -237,12 +433,23 @@ const timeState = reactive({
 })
 
 const timeupdate = () => {
-  if (timeState.stop || isNaN($audio.el.duration)) {
-    return
+  updateMediaDuration()
+  if (music.pendingPosition) {
+    applyRestoredPosition()
+    if (music.pendingPosition) return
   }
-  // 在更新 currentTime 之前，保存旧的值
+  const element = audio.value
+  if (
+    timeState.stop ||
+    !element ||
+    !Number.isFinite(element.duration) ||
+    !sameAudioSource(element.currentSrc, music.state.musicUrl)
+  )
+    return
   timeState.previousTime = music.state.currentTime
-  music.state.currentTime = $audio.time
+  music.state.currentTime = element.ended
+    ? 0
+    : playbackSeconds(element.currentTime, element.duration)
 }
 
 const reset = (val: boolean) => {
@@ -256,15 +463,23 @@ const reset = (val: boolean) => {
   timeState.stop = true // 在每次play方法时都会重置stop值
 }
 const end = () => {
+  timeState.stop = true
+  resumeTime = null
+  music.markPlaybackEnded()
   emit('playEnd')
 }
 const setOrderHandler = () => {
   const runtimeList = music.state.runtimeList
 
-  let newValue = (music.state.orderStatusVal + 1) % orderStatus.length
+  const newValue = (music.state.orderStatusVal + 1) % orderStatus.length
 
   // 如果上一次是心动模式并且当前播放的列表是”我喜欢的“，这次切换为其他，则重新获取”我喜欢的“列表,并更新进行时列表
-  if (runtimeList?.specialType === 5 && music.state.orderStatusVal === 0 && newValue !== 0) {
+  if (
+    runtimeList?.specialType === 5 &&
+    typeof runtimeList.id === 'number' &&
+    music.state.orderStatusVal === 0 &&
+    newValue !== 0
+  ) {
     getPlayListDetailFn(runtimeList.id, '', false)
     music.updateTracks(
       playListState.playList,
@@ -274,7 +489,7 @@ const setOrderHandler = () => {
 
   // 如果当前播放歌单不是”我喜欢的“列表，则心动模式不可用
   music.state.orderStatusVal =
-    newValue === 0 && runtimeList?.specialType !== 5
+    newValue === 0 && (runtimeList?.specialType !== 5 || runtimeList.tracks.some(isLocalTrack))
       ? 1
       : (newValue as typeof music.state.orderStatusVal)
 
@@ -284,9 +499,9 @@ const setOrderHandler = () => {
 // 执行切换事件，随后暂停time监听器，等待歌曲加载完成后会打开
 const cutSongHandler = () => {
   const type = music.state.lrcMode === 1 ? 'lrc' : 'yrc'
-  if (music.state.lyric?.length) {
+  if (music.state.lyric?.length && !music.state.lyric.notSupportedScroll) {
     player.updateAudioLrc(music.state.lyric, type)
-  }
+  } else player.pause()
   executeListener('cutSong')
 }
 
@@ -320,6 +535,10 @@ defineExpose(exposeObj)
   <div class="bottom-container" :class="{ 'detail-player': flags.isOpenDetail }">
     <audio
       @timeupdate="timeupdate"
+      @loadedmetadata="applyRestoredPosition"
+      @loadeddata="applyRestoredPosition"
+      @canplay="applyRestoredPosition"
+      @durationchange="applyRestoredPosition"
       @ended="end"
       @seeked="seeked"
       ref="audio"
@@ -381,7 +600,6 @@ defineExpose(exposeObj)
   align-items: center;
   height: 100%;
   padding: 0 15px;
-  backdrop-filter: blur(60px) saturate(210%);
 }
 .bottom-container.detail-player {
   display: block;
@@ -390,10 +608,42 @@ defineExpose(exposeObj)
   backdrop-filter: none;
 }
 .compact-player {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
+  gap: 24px;
   width: 100%;
   height: 100%;
+}
+@media (max-width: 800px) {
+  .compact-player {
+    gap: 12px;
+  }
+}
+@media (max-width: 560px) {
+  :global(html:root) {
+    --app-player-height: 112px;
+  }
+  .bottom-container:not(.detail-player) {
+    padding: 8px 12px;
+  }
+  .compact-player {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 48px 40px;
+    gap: 4px 10px;
+    align-content: center;
+  }
+  .compact-player > :deep(.left) {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .compact-player > :deep(.center) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .compact-player > :deep(.right) {
+    grid-column: 2;
+    grid-row: 1;
+  }
 }
 </style>

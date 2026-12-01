@@ -1,19 +1,29 @@
 <script lang="ts" setup>
-import type { Yrc } from '@/utils'
-import type { Lyric } from '@/store/music'
+import type { PlaybackLyrics } from '@/store/music'
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
 import gsap from 'gsap'
 
 interface Props {
-  lyric: Lyric[] | Yrc[]
+  lyric: PlaybackLyrics
+  lyricLoading?: boolean
   lrcMode: 1 | 0
   title: string
   bg?: string
-  ar: any[]
+  ar: { id: number; name: string }[]
   videoPlayUrl: string | null
   active?: boolean
 }
 const props = defineProps<Props>()
+const staticLyrics = computed(() =>
+  props.lyric.notSupportedScroll
+    ? props.lyric.map((line) => ('text' in line ? line.text : '')).filter(Boolean)
+    : []
+)
+// 加载期间保持上一首的布局，只在新歌词结果确定后切换。
+const hasLyrics = ref(Boolean(props.lyric.length) || Boolean(props.lyricLoading))
+watch([() => props.lyricLoading, () => Boolean(props.lyric.length)], ([loading, available]) => {
+  if (!loading) hasLyrics.value = Boolean(available)
+})
 const nowPlayingColumn = useTemplateRef<HTMLDivElement>('nowPlayingColumn')
 const coverContainer = useTemplateRef<HTMLDivElement>('coverContainer')
 const videoCover = useTemplateRef<HTMLVideoElement>('videoCover')
@@ -35,31 +45,28 @@ const syncVideo = () => {
   } else video.pause()
 }
 onMounted(() => {
-  watch(
-    () => Boolean(props.lyric.length),
-    async (_hasLyrics, _previous, onCleanup) => {
-      const column = nowPlayingColumn.value!
-      const previousRect = column.getBoundingClientRect()
-      let cancelled = false
-      let movement: gsap.core.Tween | undefined
-      onCleanup(() => {
-        cancelled = true
-        movement?.kill()
-      })
-      gsap.set(column, { clearProps: 'transform' })
-      if (!props.active || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  watch(hasLyrics, async (_hasLyrics, _previous, onCleanup) => {
+    const column = nowPlayingColumn.value!
+    const previousRect = column.getBoundingClientRect()
+    let cancelled = false
+    let movement: gsap.core.Tween | undefined
+    onCleanup(() => {
+      cancelled = true
+      movement?.kill()
+    })
+    gsap.set(column, { clearProps: 'transform' })
+    if (!props.active || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
 
-      // 布局先更新，再从原来的可见位置平移到新位置，快速反向切换也保持连续。
-      await nextTick()
-      if (cancelled) return
-      const nextRect = column.getBoundingClientRect()
-      movement = gsap.fromTo(
-        column,
-        { x: previousRect.left - nextRect.left, y: previousRect.top - nextRect.top },
-        { x: 0, y: 0, duration: 0.5, ease: 'power3.out', clearProps: 'transform' }
-      )
-    }
-  )
+    // 布局先更新，再从原来的可见位置平移到新位置，快速反向切换也保持连续。
+    await nextTick()
+    if (cancelled) return
+    const nextRect = column.getBoundingClientRect()
+    movement = gsap.fromTo(
+      column,
+      { x: previousRect.left - nextRect.left, y: previousRect.top - nextRect.top },
+      { x: 0, y: 0, duration: 0.5, ease: 'power3.out', clearProps: 'transform' }
+    )
+  })
 
   watch(
     coverSrc,
@@ -122,7 +129,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="listening-layout" :class="{ 'no-lyrics': !props.lyric.length }">
+  <div class="listening-layout" :class="{ 'no-lyrics': !hasLyrics }">
     <div ref="nowPlayingColumn" class="now-playing-column">
       <div class="cover-frame">
         <div ref="coverContainer" class="cover-container">
@@ -161,9 +168,16 @@ onMounted(() => {
       <!-- 保持 Teleport 目标常驻，详情与底栏共用同一个音频实例。 -->
       <div class="music-detail-bottom" />
     </div>
-    <div class="lyrics-column" v-show="props.lyric.length">
+    <div class="lyrics-column" v-show="hasLyrics">
       <!-- 歌词实例只挂载一次，空歌词时也保留此节点。 -->
-      <div class="lyric-container" v-show="props.lyric.length" aria-label="同步歌词" />
+      <div
+        class="lyric-container"
+        v-show="props.lyric.length && !staticLyrics.length"
+        aria-label="同步歌词"
+      />
+      <div v-if="staticLyrics.length" class="static-lyrics" aria-label="歌词文本">
+        <p v-for="(text, index) in staticLyrics" :key="index">{{ text }}</p>
+      </div>
     </div>
   </div>
 </template>
@@ -251,7 +265,23 @@ onMounted(() => {
   min-width: 0;
   min-height: 0;
 }
+.static-lyrics {
+  height: 100%;
+  overflow-y: auto;
+  padding-block: 60px;
+  font-family: Avenir, Helvetica, Arial, sans-serif;
+  font-size: clamp(22px, 2.2vw, 30px);
+  font-weight: 600;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.7);
+  p {
+    margin: 0 0 24px;
+    white-space: pre-wrap;
+  }
+}
 .lyric-container {
+  // 歌词保留原字体，不跟随界面字体设置。
+  font-family: Avenir, Helvetica, Arial, sans-serif;
   position: relative;
   height: 100%;
   width: 100%;
@@ -259,6 +289,9 @@ onMounted(() => {
   overflow: auto;
   mask-image: linear-gradient(to bottom, transparent, black 10%, black 90%, transparent);
   -webkit-mask-image: linear-gradient(to bottom, transparent, black 10%, black 90%, transparent);
+  :deep(.y-hint-time) {
+    color: #f2f3f5;
+  }
 }
 @media (max-height: 700px) and (min-width: 761px) {
   .listening-layout {
@@ -285,9 +318,11 @@ onMounted(() => {
     gap: 24px;
   }
 }
-@media (max-width: 560px) {
+@media (max-width: 760px) {
   .listening-layout {
     --artwork-size: min(27vh, 240px);
+    min-height: 100%;
+    height: auto;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(160px, 1fr);
     padding: 84px 30px 12px;
@@ -303,6 +338,27 @@ onMounted(() => {
   .music-detail-bottom {
     margin-top: 18px;
     min-height: 240px;
+  }
+  .lyrics-column {
+    height: clamp(200px, 42vh, 360px);
+  }
+}
+@media (max-height: 640px) and (min-width: 761px) {
+  .listening-layout {
+    min-height: 100%;
+    height: auto;
+    padding-block: 76px 24px;
+  }
+  .lyrics-column {
+    min-height: 320px;
+    align-self: stretch;
+  }
+  .now-playing-column {
+    width: max(240px, var(--artwork-size));
+  }
+  .cover-frame {
+    width: var(--artwork-size);
+    margin-inline: auto;
   }
 }
 </style>

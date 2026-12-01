@@ -1,8 +1,15 @@
 import axios, { AxiosRequestConfig, Method } from 'axios'
-import { ElMessage } from 'element-plus'
+import { message } from '@/utils/message'
 import { useSettings } from '@/store/settings'
 import { setActivePinia } from 'pinia'
 import pinia from '@/store/sotre'
+import { AccessRestrictionError, getAccessRestriction } from './accessRestriction'
+import { getMusicAuthCookie } from './musicAuth'
+
+type RequestConfig = AxiosRequestConfig & {
+  handleAccessRestriction?: boolean
+  silentError?: boolean | 'response'
+}
 
 setActivePinia(pinia)
 
@@ -18,16 +25,29 @@ export function setBaseURL(url: string) {
 }
 
 const ignoreState = ['/login/qr/check']
+function rejectRequest(
+  data: unknown,
+  config: RequestConfig | undefined,
+  source: unknown = data,
+  fallback = '请求失败，请稍后重试'
+) {
+  const restriction = config?.handleAccessRestriction && getAccessRestriction(source)
+  if (restriction) return Promise.reject(new AccessRestrictionError(restriction, data))
+  if (config?.silentError === 'response') return Promise.reject(source)
+  if (config?.silentError) return Promise.reject(data)
+  const detail = data as { message?: string; msg?: string } | undefined
+  message.error(detail?.message || detail?.msg || fallback)
+  return Promise.reject(data)
+}
 http.interceptors.request.use(
   (config) => {
     // const token = localStorage.getItem('token')
     if (!config.params) {
       config.params = {}
     }
-    // const cookie = getCookie('MUSIC_U')
-    const cookie = localStorage.getItem(`MUSIC_U`)
+    const cookie = getMusicAuthCookie()
     if (cookie) {
-      config.params.cookie = `MUSIC_U=${cookie};`
+      config.params.cookie = cookie
     }
     // POST 请求 url 必须添加时间戳,使每次请求 url 不一样,不然请求会被缓存
     /* 由于接口做了缓存处理 ( 缓存 2 分钟,不缓存数据极容易引起网易服务器高频 ip 错误 , 可在 app.js 设置 ,
@@ -54,35 +74,33 @@ http.interceptors.response.use(
     const isStatusError = typeof status === 'number' && status !== 200
     const isCodeError = typeof code === 'number' && code !== 200
     if (!ignoreState.includes(url) && (isStatusError || isCodeError)) {
-      ElMessage.error(data?.message || data?.msg || `请求出现错误，当前状态码为${code || status}`)
-      return Promise.reject(data)
+      return rejectRequest(
+        data,
+        response.config,
+        { response: { status, data } },
+        `请求出现错误，当前状态码为${code || status}`
+      )
     }
     return data
   },
   (error) => {
     const data = error.response?.data ?? error
-    ElMessage.error(data.message || data.msg || error.message)
-
-    return Promise.reject(data)
+    return rejectRequest(data, error.config, error, error.message)
   }
 )
 
 type Request = {
-  <R extends unknown, D>(config: AxiosRequestConfig): Promise<D>
+  <R extends unknown, D>(config: RequestConfig): Promise<D>
   <R extends unknown, D>(
     url: string,
     method?: Method,
-    config?: AxiosRequestConfig | { data: R; params: R }
+    config?: RequestConfig | { data: R; params: R }
   ): Promise<D>
   <R extends unknown, D>(url: string, data: R, method?: Method): Promise<D>
-  <R extends unknown, D>(url: string, data: R, config?: AxiosRequestConfig): Promise<D>
+  <R extends unknown, D>(url: string, data: R, config?: RequestConfig): Promise<D>
 }
-type Url<R> = AxiosRequestConfig | string
-type Config<R> =
-  | (AxiosRequestConfig & { data: R; params: R })
-  | undefined
-  | Method
-  | AxiosRequestConfig
+type Url<R> = RequestConfig | string
+type Config<R> = (RequestConfig & { data: R; params: R }) | undefined | Method | RequestConfig
 const request: Request = <R, D>(url: Url<R>, method?: unknown | Method, config?: Config<R>) => {
   if (typeof url !== 'string') {
     return http(url)
@@ -90,7 +108,7 @@ const request: Request = <R, D>(url: Url<R>, method?: unknown | Method, config?:
     return request(url, 'post')
   } else if (typeof method === 'string') {
     return http({
-      ...(<AxiosRequestConfig>config),
+      ...(<RequestConfig>config),
       url,
       method
     })

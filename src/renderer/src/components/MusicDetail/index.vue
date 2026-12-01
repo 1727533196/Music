@@ -1,13 +1,21 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useMusicAction } from '@/store/music'
+import { isElectron, isMacOs } from '@/utils'
 import LyricDisplay from './LyricDisplay.vue'
 import FlowBg from './FlowBg.vue'
 
-const props = defineProps<{ modelValue: boolean }>()
+const props = withDefaults(defineProps<{ modelValue: boolean; windowVisible?: boolean }>(), {
+  windowVisible: true
+})
 const emit = defineEmits(['update:modelValue'])
 const music = useMusicAction()
+const desktopWindow = isElectron()
+const macWindow = desktopWindow && isMacOs()
 const backgroundActive = ref(props.modelValue)
+const detailEl = ref<HTMLElement>()
+const closeButton = ref<HTMLButtonElement>()
+let detailOpener: HTMLElement | null = null
 let backgroundStopTimer: ReturnType<typeof setTimeout> | undefined
 watch(
   () => props.modelValue,
@@ -22,24 +30,101 @@ watch(
     }
   }
 )
+watch(
+  () => props.modelValue,
+  async (open) => {
+    if (open) {
+      detailOpener =
+        document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+          ? document.activeElement
+          : null
+      await nextTick()
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      if (props.modelValue) {
+        detailEl.value?.querySelector('.music-detail-container')?.scrollTo({ top: 0 })
+        focusDetail()
+      }
+    } else {
+      await nextTick()
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      const focused = document.activeElement
+      const hasNewFocus =
+        focused instanceof HTMLElement &&
+        focused !== document.body &&
+        !detailEl.value?.contains(focused) &&
+        focused.getClientRects().length > 0 &&
+        !focused.closest('[inert]')
+      if (hasNewFocus) return
+      if (!props.modelValue && detailOpener?.isConnected && !detailOpener.closest('[inert]')) {
+        detailOpener.focus({ preventScroll: true })
+      } else if (!props.modelValue) {
+        document
+          .querySelector<HTMLButtonElement>('.compact-player .picture-box')
+          ?.focus({ preventScroll: true })
+      }
+    }
+  }
+)
 onUnmounted(() => clearTimeout(backgroundStopTimer))
 
 const bg = computed(() => music.state.songs?.al?.picUrl || '')
 const closeDetail = () => emit('update:modelValue', false)
+function focusDetail() {
+  const focused = document.activeElement
+  const hasExternalFocus =
+    focused instanceof HTMLElement &&
+    focused !== document.body &&
+    !detailEl.value?.contains(focused) &&
+    focused.getClientRects().length > 0 &&
+    !focused.closest('[inert]')
+  if (props.modelValue && !hasExternalFocus && !detailEl.value?.contains(focused)) {
+    closeButton.value?.focus({ preventScroll: true })
+  }
+}
+const containFocus = (event: KeyboardEvent) => {
+  if (event.key !== 'Tab') return
+  const controls = [
+    ...(detailEl.value?.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), a[href], [tabindex="0"]'
+    ) || [])
+  ].filter((element) => element.getClientRects().length && !element.closest('[inert]'))
+  const first = controls[0]
+  const last = controls.at(-1)
+  if (
+    (event.shiftKey && document.activeElement === first) ||
+    (!event.shiftKey && document.activeElement === last)
+  ) {
+    event.preventDefault()
+    ;(event.shiftKey ? last : first)?.focus()
+  }
+}
 </script>
 
 <template>
   <section
+    ref="detailEl"
     :class="['music-detail-view', { open: modelValue }]"
     :aria-hidden="!modelValue"
     :inert="!modelValue"
     aria-label="正在播放"
-    @keydown.esc="closeDetail"
+    role="dialog"
+    :aria-modal="modelValue"
+    @keydown.esc.stop="closeDetail"
+    @keydown="containFocus"
+    @transitionend.self="focusDetail"
   >
-    <FlowBg class="detail-background" :bg="bg" :active="backgroundActive" />
+    <FlowBg class="detail-background" :bg="bg" :active="backgroundActive && windowVisible" />
     <div class="detail-scrim" />
-    <header class="detail-header window-container">
+    <div
+      v-if="modelValue && desktopWindow"
+      class="detail-drag-region window-container"
+      :class="{ 'mac-window': macWindow }"
+      aria-hidden="true"
+    />
+    <header class="detail-header">
       <button
+        ref="closeButton"
         type="button"
         class="detail-header-button no-drag"
         aria-label="收起歌曲详情"
@@ -52,12 +137,13 @@ const closeDetail = () => emit('update:modelValue', false)
     <div class="music-detail-container">
       <LyricDisplay
         :lyric="music.state.lyric"
+        :lyric-loading="music.lyricLoading"
         :lrcMode="music.state.lrcMode"
         :bg="bg"
         :title="music.state.songs.name || ''"
         :ar="music.state.songs.ar || []"
         :videoPlayUrl="music.state.videoPlayUrl"
-        :active="modelValue"
+        :active="modelValue && windowVisible"
       />
     </div>
   </section>
@@ -95,14 +181,22 @@ const closeDetail = () => emit('update:modelValue', false)
 }
 .detail-header {
   position: absolute;
-  z-index: 3;
+  z-index: 4;
   top: 34px;
   left: 26px;
-  right: 26px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   height: 48px;
+}
+.detail-drag-region {
+  position: absolute;
+  z-index: 3;
+  inset: 0 0 auto;
+  height: var(--app-header-height, 76px);
+  max-height: 76px;
+  &.mac-window {
+    left: 82px;
+  }
 }
 .detail-header-button {
   display: grid;
@@ -112,6 +206,9 @@ const closeDetail = () => emit('update:modelValue', false)
   border-radius: 50%;
   color: rgba(255, 255, 255, 0.65);
   cursor: pointer;
+  :deep(.v-icon) {
+    pointer-events: none;
+  }
   transition:
     color 0.18s,
     background 0.18s;
@@ -129,6 +226,12 @@ const closeDetail = () => emit('update:modelValue', false)
   z-index: 2;
   width: 100%;
   height: 100%;
+}
+@media (max-width: 760px), (max-height: 640px) {
+  .music-detail-container {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .music-detail-view,

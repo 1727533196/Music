@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { Profile } from '@/api/user'
-import { getMusicUrl, PlayList } from '@/api/musicList'
+import { PlayList } from '@/api/musicList'
 import {
   asideFontSize,
   ListItem,
@@ -9,6 +9,7 @@ import {
 } from '@/layout/BaseAside/config'
 import { useAnonimousLogin } from '@/utils/useLogin'
 import { useMusicAction } from './music'
+import { readStoredVolume } from '@/utils/deviceVolume'
 export const useUserInfo = defineStore('userInfoId', {
   state: () => {
     return {
@@ -23,7 +24,7 @@ export const useUserInfo = defineStore('userInfoId', {
       isLogin: false, // 是否登录
       userPlayListInfo: [] as PlayList[], // 用户歌单列表信息
       userLikeIds: [] as number[], // 用户喜欢列表ids
-      volume: Number(localStorage.getItem('volume')) || 1, // 用户当前播放器音量
+      volume: readStoredVolume(), // 0（静音）也是有效的保存值
       events: {
         login: () => {}
       },
@@ -40,7 +41,7 @@ export const useUserInfo = defineStore('userInfoId', {
       }
       type key = keyof typeof val
       for (const valKey in this.profile) {
-        // @ts-ignore
+        // @ts-ignore 服务端 Profile 含额外字段，仅复制已有的本机资料字段。
         this.profile[valKey as key] = val[valKey as key]
       }
       localStorage.setItem('userId', String(this.profile.userId))
@@ -92,8 +93,8 @@ export const useUserInfo = defineStore('userInfoId', {
           item.show = this.isLogin
         }
       })
-      let playItem = asideMenuConfig.find((item) => item.mark === 'play')
-      let subscribedListItem = asideMenuConfig.find((item) => item.mark === 'subscribedList')
+      const playItem = asideMenuConfig.find((item) => item.mark === 'play')
+      const subscribedListItem = asideMenuConfig.find((item) => item.mark === 'subscribedList')
       myList.length && (playItem!.list = myList)
       subscribedList.length && (subscribedListItem!.list = subscribedList)
 
@@ -110,6 +111,16 @@ export const useUserInfo = defineStore('userInfoId', {
     },
     loadCache() {
       const isLogin = JSON.parse(localStorage.getItem('IS_LOGIN') || 'false')
+      const musicConfig = localStorage.getItem('MUSIC_CONFIG')
+      if (musicConfig) {
+        try {
+          const playback = JSON.parse(musicConfig)
+          // 记住的是本机的待播状态；未登录的免费/试听歌曲也可恢复，仍不自动播放。
+          void useMusicAction().restorePlayback(playback)
+        } catch {
+          // 播放缓存损坏时正常打开应用，不影响本地音乐索引。
+        }
+      }
       if (!isLogin) {
         return
       }
@@ -121,14 +132,6 @@ export const useUserInfo = defineStore('userInfoId', {
       const profile = localStorage.getItem('PROFILE')
       if (profile) {
         this.profile = JSON.parse(profile)
-      }
-      const music = useMusicAction()
-      const musicConfig = localStorage.getItem('MUSIC_CONFIG')
-      if (musicConfig) {
-        music.updateState(JSON.parse(musicConfig))
-        // getMusicUrl(music.state.songs.id).then(({ data }) => {
-        //   music.state.musicUrl = data[0].url || ''
-        // })
       }
     }
   }

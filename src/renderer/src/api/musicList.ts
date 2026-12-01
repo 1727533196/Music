@@ -1,7 +1,11 @@
 import request from '../utils/request'
+import type { AudioQuality } from '../../../shared/audioCache'
 import { deleteSong } from './play'
 
-export type PlayList = Omit<GetPlayListDetailRes['playlist'], 'tracks'>
+export type PlayList = Omit<GetPlayListDetailRes['playlist'], 'tracks'> & {
+  albumArtist?: { id: number; name: string }
+  publishTime?: number
+}
 
 export interface GetUserPlayListRes {
   playlist: PlayList[]
@@ -30,6 +34,7 @@ export interface GetPlayListDetailRes {
     specialType: 0 | 5 | 10 | 20 | 100 | 200 | 300
     playCount: number // 播放量
     trackCount: number //歌单下歌曲总数
+    description?: string | null
     tags: Array<string>
     trackIds: {
       id: number
@@ -51,6 +56,8 @@ export interface GetPlayListDetailRes {
 }
 
 export type getMusicUrlData = {
+  level?: string
+  freeTrialInfo?: unknown
   size: number
   url: string
   time: number
@@ -64,7 +71,12 @@ interface GetMusicUrlRes {
 export interface CurrentItem extends PlayList {
   tracks: GetMusicDetailData[] | { id: number }
 }
+export interface SongPrivilege {
+  id: number
+  st?: number
+}
 export type GetMusicDetailData = {
+  privilege?: SongPrivilege
   playCount: number
   pc: any
   al: {
@@ -93,6 +105,7 @@ export type GetMusicDetailData = {
 interface GetMusicDetailRes {
   code: number
   songs: GetMusicDetailData[]
+  privileges?: SongPrivilege[]
 }
 interface GetLyricRes {
   code: number
@@ -172,16 +185,16 @@ export const getLikeMusicListIds = (uid: number) =>
   )
 
 // 获取用户歌单信息
-export const getUserPlayList = (uid: number) =>
-  request<{ uid: string }, GetUserPlayListRes>(`/user/playlist?uid=${uid}`, 'get')
+export const getUserPlayList = (uid: number, options?: { silentError?: boolean }) =>
+  request<{ uid: string }, GetUserPlayListRes>(`/user/playlist?uid=${uid}`, 'get', options)
 
 // 获取歌单所有歌曲   最多只能获取十首
 export const getUserPlayListMusic = (id: number) =>
   request(`/playlist/track/all?id=${id}&limit=10&offset=0`, 'get')
 
 // 获取音乐url
-export const getMusicUrl = (id: number) =>
-  request<string, GetMusicUrlRes>(`/song/url/v1?id=${id}&level=lossless`, 'get')
+export const getMusicUrl = (id: number, level: AudioQuality = 'lossless') =>
+  request<string, GetMusicUrlRes>(`/song/url/v1?id=${id}&level=${level}`, 'get')
 
 // 获取歌单详情  可以获取歌单全部歌曲
 export const getPlayListDetail = (id: number) =>
@@ -189,11 +202,31 @@ export const getPlayListDetail = (id: number) =>
 
 // 获取歌曲详情
 export const getMusicDetail = (ids: string) =>
-  request<string, GetMusicDetailRes>(`/song/detail?ids=${ids}`, 'get')
+  request<string, GetMusicDetailRes>(`/song/detail?ids=${ids}`, 'get').then((response) => {
+    if (!Array.isArray(response.privileges)) return response
+    const privilegesById = new Map(
+      response.privileges.map((privilege) => [privilege.id, privilege])
+    )
+    return {
+      ...response,
+      songs: response.songs.map((song) => {
+        const privilege = privilegesById.get(song.id)
+        return privilege ? { ...song, privilege: { ...song.privilege, ...privilege } } : song
+      })
+    }
+  })
 
 // 对歌单添加或删除歌曲
 export const addOrDelPlaylist = (op: 'add' | 'del', pid: number, tracks: number) =>
   deleteSong(op, pid, tracks)
+
+// 按完整歌曲 ID 列表更新歌单内的顺序。
+export const updateSongOrder = (pid: number, ids: number[]) =>
+  request<{ pid: number; ids: string }, { code: number }>(
+    '/song/order/update',
+    { pid, ids: JSON.stringify(ids) },
+    'post'
+  )
 
 // 喜欢音乐
 export const likeMusicApi = (id: number, like: boolean = true) =>
@@ -203,8 +236,8 @@ export const likeMusicApi = (id: number, like: boolean = true) =>
   >('/like', { id, like }, 'get')
 
 // 获取歌词
-export const getLyric = (id: number | string) =>
-  request<{ id: number }, GetLyricRes>(`/lyric/new?id=${id}`, 'get')
+export const getLyric = (id: number | string, silentError = false) =>
+  request<{ id: number }, GetLyricRes>(`/lyric/new?id=${id}`, 'get', { silentError })
 
 // 获取云盘歌曲
 export const getUserCloud = (limit?: number, offset?: number) =>
@@ -218,8 +251,23 @@ export const getArtistAlbum = (id: number, limit?: number) =>
     params: { id, limit }
   })
 
+export interface GetAlbumContentRes {
+  code: number
+  songs: GetMusicDetailData[]
+  album: {
+    id: number
+    name: string
+    picUrl: string
+    description?: string
+    publishTime?: number
+    artist?: { id: number; name: string }
+    artists?: { id: number; name: string }[]
+  }
+}
+
 // 获取专辑内容
-export const getAlbumContent = (id: number) => request(`/album?id=${id}`, 'get')
+export const getAlbumContent = (id: number) =>
+  request<null, GetAlbumContentRes>(`/album?id=${id}`, 'get')
 
 // 获取歌曲评论数量，仅取一条评论以减少返回数据。
 export const getMusicCommentCount = (id: number) =>
@@ -237,9 +285,12 @@ export const getCommentMusic = (
   cursor?: number
 ) => request('/comment/new', 'get', { params: { id, type, pageNo, pageSize, sortType, cursor } })
 
-export const getRecordSong = (limit = 200) =>
-  request('/record/recent/song', {
-    limit: limit
+export const getRecordSong = (limit = 200, options?: { silentError?: boolean; timeout?: number }) =>
+  request<null, { data: { list: { data: GetMusicDetailData }[] } }>({
+    ...options,
+    url: '/record/recent/song',
+    method: 'post',
+    data: { limit }
   })
 
 // 心动模式/智能播放
@@ -252,17 +303,17 @@ export const getIntelliganceList = (pid: number, id: number, sid: number) =>
 // 歌曲动态封面
 export const getDynamicCover = (id: number) => request(`/song/dynamic/cover?id=${id}`, 'get')
 
-export const updateScrobble = (id: number, sourceid?: number) =>
-  request(`/scrobble?id=${id}&sourceid=${sourceid}`)
+export const updateScrobble = (id: number, sourceid?: number, silentError = false) =>
+  request(`/scrobble?id=${id}&sourceid=${sourceid}`, 'post', { silentError })
 
 // 获取用户播放记录
 export const getUserRecord = (uid: number, type: number = 1) =>
-  request(`/user/record?uid=${uid}&type=${type}`)
+  request(`/user/record?uid=${uid}&type=${type}`, 'get', { handleAccessRestriction: true })
 
 // 云盘歌曲信息匹配纠正
 export const updateCloudMatch = (uid: number, sid: string, asid: string) =>
   request(`/cloud/match?uid=${uid}&sid=${sid}&asid=${asid}`, 'get')
 
 // 云盘歌词
-export const getCloudlyric = (uid: number, sid: string) =>
-  request(`/cloud/lyric/get?uid=${uid}&sid=${sid}`, 'get')
+export const getCloudlyric = (uid: number, sid: string, silentError = false) =>
+  request(`/cloud/lyric/get?uid=${uid}&sid=${sid}`, 'get', { silentError })

@@ -1,105 +1,88 @@
 <script setup lang="ts">
-import { ref, watch, onMounted, computed, onUnmounted, useTemplateRef } from 'vue'
+import { computed, ref, watch, onUnmounted, useTemplateRef } from 'vue'
 import { findBestColors, toggleImg } from '@/utils'
 import { colorExtraction } from '@/components/MusicDetail/useMusic'
 import FluidBackground from '@/components/FluidBackground/index.vue'
-import { playListState } from '@/layout/BaseAside/usePlayList'
+import type { GetMusicDetailData } from '@/api/musicList'
 import { useFlags } from '@/store/flags'
 import PlayerGlyph from '@/components/MusicPlayer/PlayerGlyph.vue'
+import {
+  isBannerPalette,
+  readBannerAppearance,
+  writeBannerAppearance
+} from '@/utils/bannerAppearance'
 
-interface Props {
-  // 如果传入了这些属性，则使用传入的值；否则从播放列表随机选取
-  name?: string
-  artist?: string
-  album?: string
-  duration?: string
-  releaseDate?: string
-  playCount?: string
-  coverImage?: string
-  backgroundImage?: string
-}
-
-const props = defineProps<Props>()
+const props = withDefaults(
+  defineProps<{
+    songs: GetMusicDetailData[]
+    appearanceKey?: string
+    active?: boolean
+    refreshToken?: number
+    refreshing?: boolean
+  }>(),
+  { appearanceKey: 'home-banner', active: true, refreshToken: 0, refreshing: false }
+)
+const savedAppearance = readBannerAppearance(props.appearanceKey)
+let paletteCover = savedAppearance?.cover || ''
+let colorRequest = 0
+let alive = true
+let seenRefreshToken = 0
+let manualDuringRefresh = false
 const flags = useFlags()
-const backgroundActive = ref(!flags.isOpenDetail)
+const backgroundActive = ref(props.active && !flags.isOpenDetail)
 let backgroundStopTimer: ReturnType<typeof setTimeout> | undefined
-watch(() => flags.isOpenDetail, open => {
+watch(
+  () => [flags.isOpenDetail, props.active] as const,
+  ([open, active]) => {
+    clearTimeout(backgroundStopTimer)
+    if (!active) backgroundActive.value = false
+    else if (!open) backgroundActive.value = true
+    else {
+      // 详情页完全盖住首页后再暂停，保留进入过渡中的流动效果。
+      backgroundStopTimer = setTimeout(() => {
+        backgroundActive.value = false
+      }, 400)
+    }
+  },
+  { immediate: true }
+)
+onUnmounted(() => {
   clearTimeout(backgroundStopTimer)
-  if (!open) backgroundActive.value = true
-  else {
-    // 详情页完全盖住首页后再暂停，保留进入过渡中的流动效果。
-    backgroundStopTimer = setTimeout(() => { backgroundActive.value = false }, 400)
-  }
+  alive = false
+  colorRequest++
 })
-onUnmounted(() => clearTimeout(backgroundStopTimer))
 
 const emit = defineEmits<{
-  play: []
+  play: [song: GetMusicDetailData]
   like: []
   share: []
 }>()
 
 // 从播放列表中随机选取一首歌曲（排除当前歌曲）
 const getRandomSong = (excludeCurrent = false) => {
-  const playlist = playListState.playList
+  const playlist = props.songs
   if (!playlist || playlist.length === 0) return null
-
-  // 如果只有一首歌或者不需要排除当前歌曲，直接随机返回
-  if (!excludeCurrent || playlist.length === 1) {
-    const randomIndex = Math.floor(Math.random() * playlist.length)
-    return playlist[randomIndex]
-  }
-
-  // 排除当前歌曲，随机选择其他歌曲
-  let newSong
-  do {
-    const randomIndex = Math.floor(Math.random() * playlist.length)
-    newSong = playlist[randomIndex]
-  } while (newSong?.id === currentSong.value?.id)
-
-  return newSong
+  const previousId = currentSong.value?.id ?? savedAppearance?.songId
+  const otherSongs = excludeCurrent ? playlist.filter((song) => song.id !== previousId) : []
+  const candidates = otherSongs.length ? otherSongs : playlist
+  return candidates[Math.floor(Math.random() * candidates.length)]
 }
 
-// 当前显示的音乐信息
-const currentSong = ref<any>(null)
-let hasInitialized = false // 标记是否已初始化
-
-// 初始化或更新当前歌曲
-const updateCurrentSong = () => {
-  // 如果父组件传入了属性，优先使用传入的值
-  if (props.name || props.coverImage) {
-    currentSong.value = {
-      name: props.name,
-      artist: props.artist,
-      album: props.album,
-      duration: props.duration,
-      releaseDate: props.releaseDate,
-      playCount: props.playCount,
-      coverImage: props.coverImage,
-      backgroundImage: props.backgroundImage,
-    }
-    hasInitialized = true
-  } else {
-    // 否则从播放列表随机选取
-    const song = getRandomSong()
-    console.log('song', song)
-
-    if (song) {
-      currentSong.value = {
-        ...song,
-        name: song.name,
-        artist: song.ar?.map((a: any) => a.name).join(' / ') || '未知艺术家',
-        album: song.al?.name || '未知专辑',
-        duration: formatDuration(song.dt || 0),
-        releaseDate: song.publishTime ? new Date(song.publishTime).toLocaleDateString() : '未知',
-        // 网易云接口不返回真实播放次数，使用热度值或推荐理由
-        playCount: song.recommendReason || `${song.pop || 0}✨`,
-        coverImage: song.al?.picUrl || '',
-        backgroundImage: song.al?.picUrl || '',
-      }
-      hasInitialized = true
-    }
-  }
+type BannerSource = GetMusicDetailData & { publishTime?: number; recommendReason?: string }
+const displaySong = (song: BannerSource) => ({
+  ...song,
+  artist: song.ar?.map((artist) => artist.name).join(' / ') || '未知艺术家',
+  album: song.al?.name || '未知专辑',
+  duration: formatDuration(song.dt || 0),
+  releaseDate: song.publishTime ? new Date(song.publishTime).toLocaleDateString() : '未知',
+  displayPlayCount: song.recommendReason || (song.pop || 0) + '✨',
+  coverImage: song.al?.picUrl || '',
+  backgroundImage: song.al?.picUrl || ''
+})
+const currentSong = ref<ReturnType<typeof displaySong> | null>(null)
+const selectSong = (song: GetMusicDetailData | null) => {
+  currentSong.value = song ? displaySong(song) : null
+  rememberAppearance()
 }
 
 // 格式化时长（毫秒 -> mm:ss）
@@ -111,50 +94,81 @@ const formatDuration = (ms: number) => {
 }
 
 // 提取的主色调数组
-const mainColors = ref<number[][]>([
-  [255, 160, 210],
-  [160, 120, 255],
-  [255, 210, 130],
-  [100, 180, 255],
-])
+const mainColors = ref<number[][]>(
+  savedAppearance?.colors || [
+    [255, 160, 210],
+    [160, 120, 255],
+    [255, 210, 130],
+    [100, 180, 255]
+  ]
+)
+// Canvas 首帧就绪前也沿用当前颜色，不露出组件默认的浅紫底色。
+const backgroundFallback = computed(() => `rgb(${mainColors.value[0].join(', ')})`)
+
+function rememberAppearance() {
+  if (!currentSong.value || !paletteCover) return
+  writeBannerAppearance(props.appearanceKey, {
+    songId: currentSong.value.id,
+    cover: paletteCover,
+    colors: mainColors.value
+  })
+}
 
 // 从封面图片提取颜色
 const extractColorsFromCover = () => {
+  const request = ++colorRequest
   const coverUrl = currentSong.value?.coverImage
-  if (!coverUrl) return
+  if (!coverUrl || coverUrl === paletteCover) return
 
-  toggleImg(coverUrl, '200y200').then((img) => {
-    const rgb = colorExtraction(img)
-    const colors = findBestColors(rgb, 10) // 提取10色
+  toggleImg(coverUrl, '200y200')
+    .then((img) => {
+      // 换歌、卸载或账号切换后，旧封面的慢请求不能把颜色再改回去。
+      if (!alive || request !== colorRequest || currentSong.value?.coverImage !== coverUrl) return
+      const rgb = colorExtraction(img)
+      const colors = findBestColors(rgb, Math.min(10, rgb.length))
+        .filter((color) => Array.isArray(color))
+        .map((color) => color.map(Number))
 
-    if (colors && colors.length > 0) {
-      // 创建新的数组引用以确保 Vue 能检测到变化
-      mainColors.value = [...colors]
-    }
-  }).catch(err => {
-    console.error('Failed to extract colors from cover:', err)
-  })
+      if (isBannerPalette(colors)) {
+        // 创建新的数组引用以确保 Vue 能检测到变化
+        mainColors.value = colors
+        paletteCover = coverUrl
+        rememberAppearance()
+      }
+    })
+    .catch((err) => {
+      if (!alive || request !== colorRequest) return
+      console.error('Failed to extract colors from cover:', err)
+    })
 }
 
 // 监听播放列表变化，数据加载完成后随机选取
 watch(
-  () => playListState.playList,
-  (newList) => {
-    // 只在未初始化且列表有数据时执行
-    if (!hasInitialized && newList && newList.length > 0) {
-      updateCurrentSong()
-    }
+  () => [props.songs, props.refreshToken] as const,
+  ([newList, token]) => {
+    const refreshed = token > seenRefreshToken
+    seenRefreshToken = token
+    // 缓存用于保留首屏外观；真正拿到新数据后才换一次推荐，不把歌曲固定死。
+    const selectedId = currentSong.value?.id ?? savedAppearance?.songId
+    const retained = newList.find((item) => item.id === selectedId)
+    const song =
+      refreshed && !manualDuringRefresh ? getRandomSong(true) : retained || getRandomSong()
+    selectSong(song)
+    if (refreshed) manualDuringRefresh = false
   },
-  { immediate: true, deep: true }
+  { immediate: true }
 )
 
 // 监听当前歌曲变化
 watch(
-  () => currentSong.value?.coverImage, // 只监听封面图片的变化
-  (newCover, oldCover) => {
-    if (newCover && newCover !== oldCover) {
-      extractColorsFromCover()
+  () => [currentSong.value?.coverImage, props.refreshing] as const,
+  ([newCover, refreshing]) => {
+    if (refreshing) {
+      colorRequest++
+      return
     }
+    if (newCover) extractColorsFromCover()
+    manualDuringRefresh = false
   },
   { immediate: true } // 立即执行一次以处理初始值
 )
@@ -163,39 +177,23 @@ watch(
 const nextGlyph = useTemplateRef<InstanceType<typeof PlayerGlyph>>('nextGlyph')
 const nextSong = () => {
   const song = getRandomSong(true) // true 表示排除当前歌曲
-  
+
   if (song) {
     nextGlyph.value?.animate()
-    currentSong.value = {
-      ...song,
-      name: song.name,
-      artist: song.ar?.map((a: any) => a.name).join(' / ') || '未知艺术家',
-      album: song.al?.name || '未知专辑',
-      duration: formatDuration(song.dt || 0),
-      releaseDate: song.publishTime ? new Date(song.publishTime).toLocaleDateString() : '未知',
-      playCount: song.recommendReason || `${song.pop || 0}✨`,
-      coverImage: song.al?.picUrl || '',
-      backgroundImage: song.al?.picUrl || '',
-    }
+    if (props.refreshing) manualDuringRefresh = true
+    selectSong(song)
   }
 }
-
-onMounted(() => {
-  // 如果父组件传入了属性，立即初始化
-  if (props.name || props.coverImage) {
-    updateCurrentSong()
-  }
-  // 否则等待 watch 监听到播放列表数据后自动初始化
-})
 </script>
 
 <template>
-  <v-card class="artist-banner" rounded="xl" elevation="0">
+  <v-card class="artist-banner" theme="dark" rounded="xl" elevation="0">
     <div class="banner-background">
       <FluidBackground
         :main-color="mainColors"
         :brightness="0.8"
         :active="backgroundActive"
+        :style="{ backgroundColor: backgroundFallback }"
         class="fluid-bg"
       />
     </div>
@@ -204,6 +202,7 @@ onMounted(() => {
       <!-- Artist Avatar -->
       <v-img
         :src="currentSong?.coverImage"
+        :transition="false"
         cover
         class="artist-avatar"
         rounded="lg"
@@ -219,7 +218,7 @@ onMounted(() => {
         <h1 class="text-h4 font-weight-bold mb-3 text-white">
           {{ currentSong?.name || '未知歌曲' }}
         </h1>
-        <p class="text-body-2 text-medium-emphasis mb-4" style="max-width: 600px; line-height: 1.6;">
+        <p class="text-body-2 text-medium-emphasis mb-4" style="max-width: 600px; line-height: 1.6">
           专辑：{{ currentSong?.album || '未知专辑' }}
         </p>
 
@@ -229,8 +228,8 @@ onMounted(() => {
             variant="tonal"
             rounded="pill"
             size="large"
-            @click="emit('play', currentSong)"
             class="px-6"
+            @click="currentSong && emit('play', currentSong)"
           >
             <PlayerGlyph name="play" class="banner-action-glyph banner-play-glyph" />
             播放
@@ -258,7 +257,7 @@ onMounted(() => {
         </div>
         <div class="mb-2">
           <div class="text-caption text-medium-emphasis">歌曲热度</div>
-          <div class="text-body-1 font-weight-bold">{{ currentSong?.playCount || '0' }}</div>
+          <div class="text-body-1 font-weight-bold">{{ currentSong?.displayPlayCount || '0' }}</div>
         </div>
         <div>
           <div class="text-caption text-medium-emphasis">发行日期</div>

@@ -2,10 +2,10 @@ import request from '../utils/request'
 
 // 创建歌单
 export const createPlay = (
-  name: number,
+  name: string,
   privacy: '10' | '' = '',
   type: 'NORMAL' | 'VIDEO' | 'SHARED' = 'NORMAL'
-) => request(`/playlist/create?name=${name}&type=${type}&privacy=${privacy}`, 'get')
+) => request('/playlist/create', 'get', { params: { name, type, privacy } })
 
 // 删除歌单
 export const deletePlay = (ids: string[]) => request(`/playlist/delete?id=${ids.join()}`)
@@ -24,7 +24,8 @@ export const deleteSong = (op: 'add' | 'del', pid: number, tracks: number | stri
     { op, pid, tracks: String(tracks) }
   )
 
-export const checkMusic = (id: number) => request(`/check/music?id=${id}`)
+export const checkMusic = (id: number) =>
+  request<unknown, { success: boolean; message?: string; code: number }>(`/check/music?id=${id}`)
 
 // 云盘歌曲信息匹配纠正
 // uid: 用户 id, sid: 云盘的歌曲 id, asid: 要匹配的歌曲 id (取消匹配传 0)
@@ -33,6 +34,6 @@ export const matchCloudSong = (uid: number, sid: number, asid: number) =>
     params: {
       uid,
       sid,
-      asid,
+      asid
     }
   })
