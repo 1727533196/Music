@@ -1,7 +1,6 @@
 <div align="center">
 
   <h1>Tinglan</h1>
-  <p><strong>音乐、歌词，还有属于你的歌单。</strong></p>
   <p>基于 Vue 3 与 Electron 的音乐桌面应用，支持网易云音乐、逐字歌词和流体背景。</p>
 
   <p>
@@ -45,40 +44,6 @@
   <img src="docs/screenshots/library.png" alt="Tinglan 资料库中的歌单封面网格" width="100%" />
 </p>
 <p align="center"><sub>资料库 · 歌单浏览</sub></p>
-
-<details>
-<summary>展开旧版界面截图</summary>
-
-<p align="center">
-  <img src="public/demo-images/img_2.png" alt="播放详情：专辑封面、同步歌词与背景配色" width="100%" />
-</p>
-
-<p align="center"><sub>播放详情 · 专辑封面与同步歌词</sub></p>
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="public/demo-images/img_0.png" alt="我喜欢的音乐与歌曲列表" width="100%" />
-      <br /><sub>我喜欢的音乐</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="public/demo-images/img_1.png" alt="个人主页与创建的歌单" width="100%" />
-      <br /><sub>个人主页</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <img src="public/demo-images/img_3.png" alt="根据歌曲封面配色的歌词界面" width="100%" />
-      <br /><sub>歌词与背景配色</sub>
-    </td>
-    <td align="center">
-      <img src="public/demo-images/img_5.png" alt="歌单详情与歌曲操作" width="100%" />
-      <br /><sub>歌单详情</sub>
-    </td>
-  </tr>
-</table>
-
-</details>
 
 ## 功能一览
 
