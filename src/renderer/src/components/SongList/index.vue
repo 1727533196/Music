@@ -37,17 +37,31 @@ export interface Columns {
 
 const playlistMenuItems = (song: GetMusicDetailData) => {
   const result = [
+    { label: '下一首播放', value: 'play-next' },
     { label: '添加歌曲', value: 'collection' },
     { label: getSongCommentLabel(song.id), value: 'comment' },
-    { label: '删除歌曲', value: 'delete' }
+    props.playbackQueue
+      ? { label: '从待播列表移除', value: 'remove-from-queue' }
+      : { label: '删除歌曲', value: 'delete' }
   ]
   if (song?.pc?.privateCloud || ['/cloud'].includes(route.path)) {
     result.push({ label: '纠正信息', value: 'correct' })
   }
   return result.map((item) => ({
     ...item,
-    disabled: props.reorderSaving && ['collection', 'delete', 'correct'].includes(item.value)
+    disabled: isSongActionDisabled(item.value, song)
   }))
+}
+const isSongActionDisabled = (action: string, song: GetMusicDetailData) => {
+  const isPlaying = music.state.songs.id === song.id
+  if (action === 'remove-from-queue') return isPlaying
+  if (action === 'play-next')
+    return (
+      (song.privilege?.st ?? 0) < 0 ||
+      isPlaying ||
+      music.playNextTracks.some((track) => track.id === song.id)
+    )
+  return props.reorderSaving && ['collection', 'delete', 'correct'].includes(action)
 }
 interface Props {
   list: GetMusicDetailData[]
@@ -64,6 +78,7 @@ interface Props {
   isLoadingEndflyback?: boolean
   lazy?: boolean
   isNeedTitle?: boolean
+  playbackQueue?: boolean
   isSearch?: boolean
   reorderable?: boolean
   reorderSaving?: boolean
@@ -78,7 +93,13 @@ const props = withDefaults(defineProps<Props>(), {
   lazy: true,
   isNeedTitle: true
 })
-const emit = defineEmits(['play', 'current-change', 'update:modelValue', 'reorder'])
+const emit = defineEmits([
+  'play',
+  'current-change',
+  'update:modelValue',
+  'reorder',
+  'remove-from-queue'
+])
 
 const isSecondaryColumn = (column: Columns) =>
   !['index', 'title', 'handle'].includes(column.type || '') &&
@@ -196,14 +217,20 @@ const formatCount = (index: number) => {
 }
 
 const handlePlaylistMenuSelect = (item: { label: string; value: string }, row, index) => {
-  if (props.reorderSaving && ['collection', 'delete', 'correct'].includes(item.value)) return
+  if (isSongActionDisabled(item.value, row)) return
   switch (item.value) {
+    case 'play-next':
+      if (music.enqueuePlayNext(row)) message.success('已加入手动点播')
+      break
     case 'collection':
       collectionDialogVisible.value = true
       currentMenuSongItem.value = row
       break
     case 'delete':
-      deleteSongHandler(row.id, props.listInfo.id, index)
+      if (!props.playbackQueue) deleteSongHandler(row.id, props.listInfo.id, index)
+      break
+    case 'remove-from-queue':
+      if (props.playbackQueue) emit('remove-from-queue', row.id)
       break
     case 'comment':
       router.push({
@@ -666,6 +693,17 @@ const handleCollectionConfirm = (playlist: { id: number }) => {
                       </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    class="song-more"
+                    :aria-label="`${data.name}：更多操作`"
+                    aria-haspopup="menu"
+                    title="更多操作"
+                    @click.stop="openSongMenu"
+                    @dblclick.stop
+                  >
+                    <v-icon icon="mdi-dots-horizontal" size="18" />
+                  </button>
                 </div>
               </template>
               <template v-else-if="config.type === 'album'">
@@ -1127,8 +1165,31 @@ const handleCollectionConfirm = (playlist: { id: number }) => {
       color: var(--app-accent);
     }
   }
+  .song-more {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    color: var(--app-muted);
+    background: transparent;
+    opacity: 0;
+    cursor: pointer;
+    &:hover {
+      color: var(--app-text);
+      background: var(--app-hover);
+    }
+  }
+  .list:hover .song-more,
+  .list:focus-within .song-more {
+    opacity: 1;
+  }
   .song-artwork:focus-visible,
-  .row-favorite:focus-visible {
+  .row-favorite:focus-visible,
+  .song-more:focus-visible {
     outline: 2px solid var(--app-accent);
     outline-offset: 2px;
   }
@@ -1167,6 +1228,11 @@ const handleCollectionConfirm = (playlist: { id: number }) => {
     margin-left: auto;
     border-radius: 4px;
     background: var(--app-surface);
+  }
+}
+@media (hover: none) {
+  .song-list-container .song-more {
+    opacity: 1;
   }
 }
 @container (max-width: 800px) {

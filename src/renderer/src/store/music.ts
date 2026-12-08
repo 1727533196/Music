@@ -8,16 +8,26 @@ import {
   getLyric,
   updateScrobble
 } from '@/api/musicList'
-import { watch, ref, reactive, onScopeDispose } from 'vue'
+import { computed, watch, ref, reactive, shallowRef, onScopeDispose } from 'vue'
 import { parseLrc, parseYrc } from '@lrc-player/parse'
 import { randomNum } from '@/utils'
 import { useUserInfo } from '@/store/index'
-import { resolveAudioSource, audioCacheKey } from '@/utils/audioSource'
+import {
+  resolveAudioSource,
+  resolveOfflineAudioSource,
+  audioCacheKey,
+  audioCacheScope,
+  audioCacheScopeHash,
+  audioTrackMetadata,
+  offlineCoverUrl
+} from '@/utils/audioSource'
 import { useSettings } from '@/store/settings'
 import type { AudioQuality } from '../../../shared/audioCache'
 import { message } from '@/utils/message'
 import {
   isLocalTrack,
+  isOfflineTrack,
+  type OfflineTrack,
   type PlaybackQueue,
   type PlaybackTrack,
   type TrackId
@@ -30,6 +40,7 @@ import {
 } from '@/utils/playbackPosition'
 
 export type Lyric = ReturnType<typeof parseYrc>[number]
+const OFFLINE_QUEUE_ID = 'local:offline-cache'
 export type PlaybackLyrics = (ReturnType<typeof parseYrc> | ReturnType<typeof parseLrc>) & {
   notSupportedScroll?: boolean
 }
@@ -43,6 +54,7 @@ interface State {
   currentItem: Partial<CurrentItem> | null
   runtimeList: PlaybackQueue | null
   runtimeIds: TrackId[]
+  playingFromPlayNext: boolean
   lyric: PlaybackLyrics
   currentTime: number
   lrcMode: 0 | 1
@@ -54,6 +66,14 @@ interface State {
   index: number
   lastIndexList: number[]
   searchList: any[]
+}
+
+const CLEAR_QUEUE_UNDO_MS = 6000
+type QueueClearSnapshot = Pick<State, 'runtimeList' | 'runtimeIds' | 'index' | 'lastIndexList'> & {
+  playNext: PlaybackTrack[]
+  shuffleVisited: TrackId[]
+  songId: TrackId | undefined
+  expiresAt: number
 }
 
 const normalizePlaybackQueue = (
@@ -94,6 +114,7 @@ export const useMusicAction = defineStore('musicActionId', () => {
     currentItem: null, // 用户当前选中的歌单列表，会随着用户选中的菜单变化
     runtimeList: null, // 用户当前正在播放音乐的列表
     runtimeIds: [], // 用户当前正在播放音乐的列表ids
+    playingFromPlayNext: false,
     lyric: [],
     currentTime: 0,
     lrcMode: 1,
@@ -107,6 +128,34 @@ export const useMusicAction = defineStore('musicActionId', () => {
   })
   const store = useUserInfo()
   const settings = useSettings()
+  // 以歌曲 ID 记录本轮，队列重排或同一歌单增删时不丢失已播记录。
+  const shuffleVisited = new Set<TrackId>()
+  watch([() => state.runtimeList?.id, () => state.orderStatusVal], () => shuffleVisited.clear(), {
+    flush: 'sync'
+  })
+  // 手动点播是独立的临时队列，不修改正在播放的歌单或播放模式。
+  const playNextTracks = ref<PlaybackTrack[]>([])
+  const canClearQueue = computed(
+    () => state.runtimeIds.length > 0 || playNextTracks.value.length > 0
+  )
+  const canPlayNext = (track: PlaybackTrack) =>
+    isLocalTrack(track)
+      ? !track.local.missing
+      : Number.isSafeInteger(track.id) && track.id > 0 && (track.privilege?.st ?? 0) >= 0
+  const enqueuePlayNext = (track: PlaybackTrack): boolean => {
+    if (
+      !canPlayNext(track) ||
+      track.id === state.songs.id ||
+      playNextTracks.value.some((item) => item.id === track.id)
+    )
+      return false
+    playNextTracks.value.push({ ...track })
+    return true
+  }
+  const removePlayNext = (id: TrackId) => {
+    const index = playNextTracks.value.findIndex((track) => track.id === id)
+    if (index !== -1) playNextTracks.value.splice(index, 1)
+  }
   // 加载中的空数组尚不能用于判断歌曲是否有歌词，不写入播放持久化状态。
   const lyricLoading = ref(false)
   const mediaDuration = ref(0)
@@ -182,28 +231,105 @@ export const useMusicAction = defineStore('musicActionId', () => {
     val.name = val.specialType === 5 ? '我喜欢的歌单' : val.name
     state.currentItem = val
   }
+  const setPlaybackQueue = (
+    list: PlaybackQueue | null,
+    ids: TrackId[],
+    index: number,
+    history: number[]
+  ) => {
+    state.runtimeList = list
+    state.runtimeIds = ids
+    reorderingQueue = true
+    try {
+      state.index = index
+    } finally {
+      reorderingQueue = false
+    }
+    state.lastIndexList = history
+  }
   const replacePlaybackQueue = (
     list: CurrentItem | PlaybackQueue,
     previousIds: TrackId[],
-    history: number[]
+    history: number[],
+    focusedId: TrackId | undefined = state.playingFromPlayNext ? undefined : state.songs.id
   ) => {
     const queue = normalizePlaybackQueue(
       Array.isArray(list.tracks) ? list.tracks : [],
       previousIds,
-      state.songs.id,
+      focusedId,
       state.index,
       history
     )
     // 只过滤播放队列，避免修改与浏览歌单共享的对象。
-    state.runtimeList = { ...list, tracks: queue.tracks } as PlaybackQueue
-    state.runtimeIds = queue.ids
-    reorderingQueue = true
-    try {
-      state.index = queue.index
-    } finally {
-      reorderingQueue = false
+    setPlaybackQueue(
+      { ...list, tracks: queue.tracks } as PlaybackQueue,
+      queue.ids,
+      queue.index,
+      queue.history
+    )
+  }
+  const queueClearSnapshot = shallowRef<QueueClearSnapshot | null>(null)
+  const canUndoQueueClear = computed(() => queueClearSnapshot.value !== null)
+  let undoClearTimer: ReturnType<typeof setTimeout> | undefined
+  const discardQueueClear = () => {
+    clearTimeout(undoClearTimer)
+    undoClearTimer = undefined
+    queueClearSnapshot.value = null
+  }
+  const canRestoreClearedQueue = (snapshot: QueueClearSnapshot) =>
+    !state.runtimeList &&
+    !canClearQueue.value &&
+    snapshot.songId === state.songs.id &&
+    Date.now() < snapshot.expiresAt
+  watch(
+    [() => state.runtimeList, canClearQueue, () => state.songs.id],
+    () => {
+      if (queueClearSnapshot.value && !canRestoreClearedQueue(queueClearSnapshot.value))
+        discardQueueClear()
+    },
+    { flush: 'sync' }
+  )
+  onScopeDispose(discardQueueClear)
+  const clearWaitingQueue = (): boolean => {
+    if (!canClearQueue.value) return false
+    discardQueueClear()
+    const snapshot: QueueClearSnapshot = {
+      runtimeList: state.runtimeList,
+      runtimeIds: [...state.runtimeIds],
+      index: state.index,
+      lastIndexList: [...state.lastIndexList],
+      playNext: [...playNextTracks.value],
+      shuffleVisited: [...shuffleVisited],
+      songId: state.songs.id,
+      expiresAt: Date.now() + CLEAR_QUEUE_UNDO_MS
     }
-    state.lastIndexList = queue.history
+    setPlaybackQueue(null, [], 0, [])
+    playNextTracks.value = []
+    queueClearSnapshot.value = snapshot
+    undoClearTimer = setTimeout(discardQueueClear, CLEAR_QUEUE_UNDO_MS)
+    persistPlayback()
+    return true
+  }
+  const undoQueueClear = (): boolean => {
+    const snapshot = queueClearSnapshot.value
+    if (!snapshot) return false
+    discardQueueClear()
+    if (!canRestoreClearedQueue(snapshot)) return false
+    // 恢复成新队列对象，避免清空前发出的心动推荐请求覆盖已恢复的内容。
+    setPlaybackQueue(
+      snapshot.runtimeList
+        ? { ...snapshot.runtimeList, tracks: [...snapshot.runtimeList.tracks] }
+        : null,
+      snapshot.runtimeIds,
+      snapshot.index,
+      snapshot.lastIndexList
+    )
+    playNextTracks.value = snapshot.playNext
+    if (state.orderStatusVal === 2) {
+      for (const id of snapshot.shuffleVisited) shuffleVisited.add(id)
+    }
+    persistPlayback()
+    return true
   }
   const updateRuntimeList = (list: CurrentItem | PlaybackQueue, ids: TrackId[]) => {
     if (list.specialType !== 5 && state.orderStatusVal === 0) {
@@ -269,7 +395,12 @@ export const useMusicAction = defineStore('musicActionId', () => {
     const runtimeList = state.runtimeList
     const queue =
       runtimeList?.id === playlistId && Array.isArray(runtimeList.tracks)
-        ? reorderQueue(runtimeList.tracks, state.songs.id, state.index, state.lastIndexList)
+        ? reorderQueue(
+            runtimeList.tracks,
+            state.playingFromPlayNext ? undefined : state.songs.id,
+            state.index,
+            state.lastIndexList
+          )
         : null
     reorderMetadata(state.currentItem)
     if (reorderMetadata(runtimeList) && queue && runtimeList) {
@@ -295,7 +426,7 @@ export const useMusicAction = defineStore('musicActionId', () => {
         cachedRuntime?.id === playlistId && Array.isArray(cachedRuntime.tracks)
           ? reorderQueue(
               cachedRuntime.tracks,
-              cached.songs?.id,
+              cached.playingFromPlayNext ? undefined : cached.songs?.id,
               cached.index ?? 0,
               cached.lastIndexList ?? []
             )
@@ -374,12 +505,12 @@ export const useMusicAction = defineStore('musicActionId', () => {
     }
   }
   const updateState = (data) => {
-    const restored = { ...data }
+    const restored = { ...data, playingFromPlayNext: data.playingFromPlayNext === true }
     if (Array.isArray(data.runtimeList?.tracks)) {
       const queue = normalizePlaybackQueue(
         data.runtimeList.tracks,
         data.runtimeIds ?? data.runtimeList.tracks.map((song) => song.id),
-        data.songs?.id,
+        restored.playingFromPlayNext ? undefined : data.songs?.id,
         data.index ?? 0,
         data.lastIndexList ?? []
       )
@@ -418,6 +549,30 @@ export const useMusicAction = defineStore('musicActionId', () => {
       (isLocalTrack(song) && (!song.local || typeof song.local.filePath !== 'string'))
     )
       return
+    const revision = sourceRequestId
+    const savedTracks = Array.isArray(data.runtimeList?.tracks) ? data.runtimeList.tracks : []
+    let offlineHash = ''
+    if (isOfflineTrack(song) || savedTracks.some(isOfflineTrack)) {
+      const scope = audioCacheScope()
+      offlineHash = await audioCacheScopeHash(scope).catch(() => '')
+      if (revision !== sourceRequestId || scope !== audioCacheScope()) return
+      if (isOfflineTrack(song)) {
+        if (!offlineHash || song.cacheScopeHash !== offlineHash) return
+        const source = await resolveOfflineAudioSource(song, settings.state.audioQuality).catch(
+          () => null
+        )
+        if (!source || revision !== sourceRequestId || scope !== audioCacheScope()) return
+        data = {
+          ...data,
+          songs: { ...song, al: { ...song.al, picUrl: offlineCoverUrl(source.coverUrl) } },
+          musicUrl: source.url,
+          musicUrlExpiresAt: source.expiresAt,
+          actualQuality: source.quality,
+          sourceCached: true,
+          sourceTrial: false
+        }
+      }
+    }
     data = { ...data, musicUrl: typeof data.musicUrl === 'string' ? data.musicUrl : '' }
     if (data.runtimeList && Array.isArray(data.runtimeList.tracks)) {
       data = {
@@ -428,13 +583,13 @@ export const useMusicAction = defineStore('musicActionId', () => {
             (track) =>
               track &&
               typeof track === 'object' &&
+              (!isOfflineTrack(track) || (!!offlineHash && track.cacheScopeHash === offlineHash)) &&
               (isLocalTrack(track) ||
                 (typeof track.id === 'number' && Number.isFinite(track.id) && track.id > 0))
           )
         }
       }
     }
-    const revision = sourceRequestId
     const tracks = Array.isArray(data.runtimeList?.tracks) ? data.runtimeList.tracks : []
     const hasLocal = isLocalTrack(data.songs) || tracks.some(isLocalTrack)
     const id = data.songs.id as TrackId
@@ -535,6 +690,58 @@ export const useMusicAction = defineStore('musicActionId', () => {
     }
   }
   let sourceRequestId = 0
+  let automaticPlaybackRevision = 0
+  const pauseForSleepTimer = async () => {
+    // 暂停现有音频，并阻止已发出但尚未完成的切歌请求重新自动播放。
+    automaticPlaybackRevision++
+    try {
+      await window.$audio?.pause()
+    } catch {
+      /* 播放器销毁时无需再暂停。 */
+    }
+  }
+  watch(
+    [() => settings.state.baseUrl, () => store.profile?.userId],
+    () => {
+      // 已打开的离线队列也不能跨账号或跨 API 服务继续使用。
+      const snapshot = queueClearSnapshot.value
+      if (
+        snapshot?.runtimeList?.tracks.some(isOfflineTrack) ||
+        snapshot?.playNext.some(isOfflineTrack)
+      )
+        discardQueueClear()
+      if (playNextTracks.value.some(isOfflineTrack))
+        playNextTracks.value = playNextTracks.value.filter((track) => !isOfflineTrack(track))
+      const activeOffline = isOfflineTrack(state.songs)
+      if (activeOffline) {
+        savePlaybackPosition()
+        sourceRequestId++
+        changingTrack = false
+        pendingPosition.value = null
+        mediaDuration.value = 0
+        lyricLoading.value = false
+        void Promise.resolve(window.$audio?.pause()).catch(() => {})
+        state.songs = {}
+        state.musicUrl = ''
+        state.musicUrlExpiresAt = 0
+        state.currentTime = 0
+        state.load = false
+        state.lyric = []
+        state.videoPlayUrl = null
+        state.actualQuality = null
+        state.sourceCached = state.sourceTrial = state.playingFromPlayNext = false
+      }
+      const queue = state.runtimeList
+      if (queue?.tracks.some(isOfflineTrack)) {
+        const tracks = queue.tracks.filter((track) => !isOfflineTrack(track))
+        if (tracks.length)
+          replacePlaybackQueue({ ...queue, tracks }, state.runtimeIds, state.lastIndexList)
+        else setPlaybackQueue(null, [], 0, [])
+        if (!activeOffline) persistPlayback()
+      }
+    },
+    { flush: 'sync' }
+  )
   const resolveLocalSource = async (track: LocalTrack) => {
     if (!window.localMusic) throw new Error('本地音乐仅在桌面应用中可用')
     const resolved = await window.localMusic.resolve(track.id)
@@ -565,6 +772,9 @@ export const useMusicAction = defineStore('musicActionId', () => {
 
   const refreshMusicUrl = async (signal: AbortSignal, bypassCache = false): Promise<boolean> => {
     if (signal.aborted) return false
+    const activeTrack = state.songs
+    const offline = isOfflineTrack(activeTrack)
+    if (offline && bypassCache) return false
     const songId = state.songs.id
     if (isLocalTrack(state.songs)) {
       const requestId = ++sourceRequestId
@@ -595,7 +805,9 @@ export const useMusicAction = defineStore('musicActionId', () => {
         .catch(() => {})
     let source: Awaited<ReturnType<typeof resolveAudioSource>>
     try {
-      source = await resolveAudioSource(songId, quality, bypassCache)
+      source = offline
+        ? await resolveOfflineAudioSource(activeTrack, quality)
+        : await resolveAudioSource(songId, quality, bypassCache)
     } catch (error) {
       if (requestId === sourceRequestId) lyricLoading.value = false
       throw error
@@ -608,6 +820,11 @@ export const useMusicAction = defineStore('musicActionId', () => {
     ) {
       if (requestId === sourceRequestId) lyricLoading.value = false
       return false
+    }
+    if (offline) {
+      const picUrl = offlineCoverUrl('coverUrl' in source ? source.coverUrl : undefined)
+      if (picUrl !== activeTrack.al.picUrl)
+        state.songs = { ...activeTrack, al: { ...activeTrack.al, picUrl } }
     }
     state.musicUrl = source.url
     state.musicUrlExpiresAt = source.expiresAt
@@ -626,7 +843,7 @@ export const useMusicAction = defineStore('musicActionId', () => {
       } catch {
         /* 无可用歌词快照。 */
       }
-      if (restoredLyrics) lyricLoading.value = false
+      if (restoredLyrics || offline) lyricLoading.value = false
       else void getLyricHandler(state.songs, requestId, source.quality, source.cached)
     } else
       void window.audioCache
@@ -642,13 +859,18 @@ export const useMusicAction = defineStore('musicActionId', () => {
   const getMusicUrlHandler = async (
     item: PlaybackTrack,
     i?: number,
-    prepared?: Awaited<ReturnType<typeof resolveAudioSource>>
+    prepared?: Awaited<ReturnType<typeof resolveAudioSource>>,
+    fromPlayNext = false
   ) => {
     savePlaybackPosition()
     persistPlayback()
     changingTrack = true
     const requestId = ++sourceRequestId
+    const automaticRevision = automaticPlaybackRevision
+    const canAutoPlay = () => automaticRevision === automaticPlaybackRevision
     const quality = settings.state.audioQuality
+    state.playingFromPlayNext = fromPlayNext
+    if (!fromPlayNext) removePlayNext(item.id)
     pendingPosition.value = null
     mediaDuration.value = 0
     state.currentTime = 0
@@ -661,9 +883,15 @@ export const useMusicAction = defineStore('musicActionId', () => {
       state.lyric = []
       state.videoPlayUrl = null
       const local = isLocalTrack(item)
+      const offline = isOfflineTrack(item)
+      const metadataScope =
+        !local && !offline && window.audioCache?.rememberTrack ? audioCacheScope() : ''
       const source = isLocalTrack(item)
         ? await resolveLocalSource(item)
-        : prepared ?? (await resolveAudioSource(item.id, quality))
+        : prepared ??
+          (isOfflineTrack(item)
+            ? await resolveOfflineAudioSource(item, quality)
+            : await resolveAudioSource(item.id, quality))
       if (requestId !== sourceRequestId || (!local && quality !== settings.state.audioQuality)) {
         if (requestId === sourceRequestId) lyricLoading.value = false
         return false
@@ -672,9 +900,26 @@ export const useMusicAction = defineStore('musicActionId', () => {
         state.songs = item = source.track
         state.lyric = source.lyrics
         state.lrcMode = 0
+      } else if (isOfflineTrack(item)) {
+        const picUrl = offlineCoverUrl('coverUrl' in source ? source.coverUrl : undefined)
+        state.songs = item = { ...item, al: { ...item.al, picUrl } }
       }
-      if (!local && typeof item.id === 'number') {
-        const playlistId = state.runtimeList?.id
+      if (!local && !offline && typeof item.id === 'number') {
+        if (
+          metadataScope &&
+          metadataScope === audioCacheScope() &&
+          source.quality &&
+          source.url.startsWith('tinglan-audio://track/')
+        ) {
+          void window.audioCache
+            ?.rememberTrack(
+              { scope: metadataScope, songId: item.id, quality: source.quality },
+              audioTrackMetadata(item as GetMusicDetailData),
+              item.al?.picUrl
+            )
+            .catch(() => {})
+        }
+        const playlistId = fromPlayNext ? undefined : state.runtimeList?.id
         void updateScrobble(
           item.id,
           typeof playlistId === 'number' ? playlistId : undefined,
@@ -694,17 +939,19 @@ export const useMusicAction = defineStore('musicActionId', () => {
           /* 不可用的歌词快照会重新获取。 */
         }
       }
-      if (restoredLyrics) lyricLoading.value = false
+      if (restoredLyrics || offline) lyricLoading.value = false
       else if (!local && source.quality)
         void getLyricHandler(item, requestId, source.quality, source.cached)
       else lyricLoading.value = false
-      if (!local && !source.cached && typeof item.id === 'number')
+      if (!local && !offline && !source.cached && typeof item.id === 'number')
         void getDynamicCoverHandler(item.id).catch(() => {})
       if (source.duration > 0) state.songs.dt = source.duration
       // 请求过程中可能已拖动排序，使用歌曲 ID 定位最新队列中的位置。
-      const currentIndex = state.runtimeIds.indexOf(item.id)
-      state.index = currentIndex === -1 ? (i === undefined ? state.index : i) : currentIndex
-      $audio.reset(true)
+      if (!fromPlayNext) {
+        const currentIndex = state.runtimeIds.indexOf(item.id)
+        state.index = currentIndex === -1 ? (i === undefined ? state.index : i) : currentIndex
+      }
+      $audio.reset(canAutoPlay())
       await $audio.pause(false)
       if (requestId !== sourceRequestId) return
       state.load = false
@@ -715,6 +962,8 @@ export const useMusicAction = defineStore('musicActionId', () => {
       state.sourceTrial = source.trial
       changingTrack = false
       $audio.cutSongHandler()
+      if (state.orderStatusVal === 2 && canAutoPlay() && state.runtimeIds.includes(item.id))
+        shuffleVisited.add(item.id)
       // 监听audio是否加载完毕
       persistPlayback()
 
@@ -724,9 +973,10 @@ export const useMusicAction = defineStore('musicActionId', () => {
         album: item.al.name,
         coverUrl: item.al.picUrl
       })
+      if (!canAutoPlay()) return true
       $audio.el.oncanplay = async () => {
         $audio.el.oncanplay = null
-        if (requestId !== sourceRequestId) return
+        if (requestId !== sourceRequestId || !canAutoPlay()) return
         try {
           await $audio.play()
           // localStorage.setItem('MUSIC_CONFIG', JSON.stringify({
@@ -794,9 +1044,9 @@ export const useMusicAction = defineStore('musicActionId', () => {
       return false
     }
   }
-  const localQueue = (tracks: LocalTrack[]): PlaybackQueue => ({
-    id: 'local:library',
-    name: '本地音乐',
+  const deviceQueue = (id: TrackId, name: string, tracks: PlaybackTrack[]): PlaybackQueue => ({
+    id,
+    name,
     coverImgUrl: '',
     userId: 0,
     updateTime: 0,
@@ -812,6 +1062,57 @@ export const useMusicAction = defineStore('musicActionId', () => {
     subscribedCount: 0,
     creator: { nickname: '', userId: 0, avatarUrl: '', userType: 4, vipType: 11 }
   })
+  const localQueue = (tracks: LocalTrack[]) => deviceQueue('local:library', '本地音乐', tracks)
+  const playOfflineTracks = async (tracks: OfflineTrack[], startId?: number): Promise<boolean> => {
+    const start = startId === undefined ? tracks[0] : tracks.find((item) => item.id === startId)
+    if (!start) return false
+    const revision = sourceRequestId
+    const scope = audioCacheScope()
+    const quality = settings.state.audioQuality
+    const previousQueue = state.runtimeList
+    try {
+      // 先确认文件还能读取，再开始切歌；缓存被淘汰时不打断当前播放。
+      const source = await resolveOfflineAudioSource(start, quality)
+      if (
+        revision !== sourceRequestId ||
+        scope !== audioCacheScope() ||
+        quality !== settings.state.audioQuality ||
+        previousQueue !== state.runtimeList
+      )
+        return false
+      const queue = tracks.filter((item) => item.cacheScopeHash === start.cacheScopeHash)
+      updateRuntimeList(
+        deviceQueue(OFFLINE_QUEUE_ID, '离线可播', queue),
+        queue.map((item) => item.id)
+      )
+      return (await getMusicUrlHandler(start, undefined, source)) === true
+    } catch {
+      return false
+    }
+  }
+  const removeOfflineTrackCache = async (item: OfflineTrack) => {
+    const cache = window.audioCache
+    if (!cache?.removeTrack) throw new Error('当前环境不支持移除离线缓存')
+    const scope = audioCacheScope()
+    if (item.cacheScopeHash !== (await audioCacheScopeHash(scope)) || scope !== audioCacheScope())
+      return 'missing'
+    if (state.songs.id === item.id) return 'in-use'
+
+    const result = await cache.removeTrack(scope, item.id, state.musicUrl)
+    if (result === 'in-use' || scope !== audioCacheScope()) return result
+
+    // 只移除离线引用；同一首歌在普通待播列表中仍可以在线播放。
+    const matches = (track: PlaybackTrack) =>
+      isOfflineTrack(track) && track.id === item.id && track.cacheScopeHash === item.cacheScopeHash
+    const snapshot = queueClearSnapshot.value
+    if (snapshot?.runtimeList?.tracks.some(matches) || snapshot?.playNext.some(matches))
+      discardQueueClear()
+    if (playNextTracks.value.some(matches))
+      playNextTracks.value = playNextTracks.value.filter((track) => !matches(track))
+    const queue = state.runtimeList
+    if (queue?.tracks.some(matches)) removeFromQueue(item.id)
+    return result
+  }
   const playLocalTracks = async (tracks: LocalTrack[], startId?: string) => {
     const playable = tracks.filter((track) => !track.local.missing)
     const start = startId ? playable.find((track) => track.id === startId) : playable[0]
@@ -842,7 +1143,27 @@ export const useMusicAction = defineStore('musicActionId', () => {
     persistPlayback()
     return true
   }
+  const removeFromQueue = (id: TrackId): boolean => {
+    const queue = state.runtimeList
+    if (!queue || id === state.songs.id) return false
+    const index = state.runtimeIds.indexOf(id)
+    if (index < 0) return false
+
+    const tracks = queue.tracks.filter((track) => track.id !== id)
+    // 如果移除的是插播前的位置，顺序播放应接着播原本紧随其后的歌。
+    const anchor =
+      state.playingFromPlayNext && index === state.index && tracks.length
+        ? tracks[(index + tracks.length - (state.orderStatusVal === 3 ? 0 : 1)) % tracks.length].id
+        : undefined
+    replacePlaybackQueue({ ...queue, tracks }, state.runtimeIds, state.lastIndexList, anchor)
+    persistPlayback()
+    return true
+  }
   const removeLocalFromQueue = (id: string) => {
+    const snapshot = queueClearSnapshot.value
+    if (snapshot?.runtimeIds.includes(id) || snapshot?.playNext.some((track) => track.id === id))
+      discardQueueClear()
+    removePlayNext(id)
     const queue = state.runtimeList
     if (!queue) return
     // 当前音频继续播放，结束或切歌时再离开；其余队列引用直接移除。
@@ -862,19 +1183,39 @@ export const useMusicAction = defineStore('musicActionId', () => {
   //   }))
   // }
   // 0心动 1列表循环 2随机播放 3单曲循环
-  const orderTarget = (i: 0 | 1 | 2 | 3) => {
+  const orderTarget = (i: 0 | 1 | 2 | 3, advance = false) => {
     const tracks = state.runtimeList?.tracks || []
     const available = tracks
       .map((track, index) => (!isLocalTrack(track) || !track.local.missing ? index : -1))
       .filter((index) => index >= 0)
     if (!available.length) return -1
-    if (i === 2) return available[randomNum(0, available.length - 1)]
+    if (i === 2) {
+      const byId = new Map<TrackId, number>()
+      for (const index of available) {
+        const id = tracks[index].id
+        if (!byId.has(id)) byId.set(id, index)
+      }
+      const current = state.songs.id as TrackId | undefined
+      const alternatives = [...byId].filter(([id]) => id !== current)
+      const remaining = alternatives.filter(([id]) => !shuffleVisited.has(id))
+      const newRound = !remaining.length
+      // 开新一轮时仍避开刚结束的歌；只有一首可播放时正常循环。
+      const candidates = newRound ? (alternatives.length ? alternatives : [...byId]) : remaining
+      const [nextId, nextIndex] = candidates[randomNum(0, candidates.length - 1)]
+      if (advance) {
+        if (newRound) shuffleVisited.clear()
+        else if (current !== undefined && byId.has(current)) shuffleVisited.add(current)
+        // 自动选中的歌即使加载失败，本轮也不立即重试同一个源。
+        shuffleVisited.add(nextId)
+      }
+      return nextIndex
+    }
     if (i === 3 && available.includes(state.index)) return state.index
     return available.find((index) => index > state.index) ?? available[0]
   }
-  const playEnd = () => {
+  const playRegularEnd = () => {
     if (!state.runtimeIds.length || !state.runtimeList?.tracks.length) return
-    const nextIndex = orderTarget(state.orderStatusVal)
+    const nextIndex = orderTarget(state.orderStatusVal, true)
     if (nextIndex < 0) {
       void window.$audio?.pause()
       return
@@ -885,9 +1226,13 @@ export const useMusicAction = defineStore('musicActionId', () => {
     }
     return getMusicUrlHandler(state.runtimeList!.tracks[state.index])
   }
-  // 切换歌曲
-  const cutSongHandler = (target: boolean) => {
+  const cutRegularSong = (target: boolean) => {
     if (!state.runtimeIds.length || !state.runtimeList?.tracks.length) return
+    if (!target && state.playingFromPlayNext) {
+      // 从临时队列返回时，上一首是插播前正在听的歌。
+      const anchor = state.runtimeList.tracks[state.index]
+      if (anchor && canPlayNext(anchor)) return getMusicUrlHandler(anchor)
+    }
     if ([0, 1, 3].includes(state.orderStatusVal)) {
       const length = state.runtimeIds.length
       if (!length) return
@@ -910,8 +1255,50 @@ export const useMusicAction = defineStore('musicActionId', () => {
       if (i < 0) return
       return getMusicUrlHandler(state.runtimeList!.tracks[i])
     }
-    return playEnd()
+    return playRegularEnd()
   }
+  type PlayNextAdvance = {
+    revision: number
+    automaticRevision: number
+    promise?: Promise<boolean | undefined>
+  }
+  let playNextAdvance: PlayNextAdvance | null = null
+  const advanceWithPlayNext = (fallback: () => Promise<boolean | undefined> | undefined) => {
+    // 保留已有临时待播；在离线列表切歌时不插入可能需要联网的曲目。
+    if (state.runtimeList?.id === OFFLINE_QUEUE_ID || isOfflineTrack(state.songs)) return fallback()
+    if (
+      playNextAdvance?.revision === sourceRequestId &&
+      playNextAdvance.automaticRevision === automaticPlaybackRevision &&
+      playNextAdvance.promise
+    )
+      return playNextAdvance.promise
+    if (!playNextTracks.value.length) return fallback()
+    const current: PlayNextAdvance = {
+      revision: sourceRequestId,
+      automaticRevision: automaticPlaybackRevision
+    }
+    playNextAdvance = current
+    const advance = async () => {
+      while (playNextTracks.value.length) {
+        const track = playNextTracks.value.shift()!
+        if (!canPlayNext(track)) continue
+        const revision = (current.revision = sourceRequestId + 1)
+        const played = await getMusicUrlHandler(track, undefined, undefined, true)
+        // 旧插播在另一次切歌或定时暂停后不能继续推进。
+        if (revision !== sourceRequestId || current.automaticRevision !== automaticPlaybackRevision)
+          return false
+        if (played) return true
+      }
+      return fallback()
+    }
+    current.promise = advance().finally(() => {
+      if (playNextAdvance === current) playNextAdvance = null
+    })
+    return current.promise
+  }
+  const playEnd = () => advanceWithPlayNext(playRegularEnd)
+  const cutSongHandler = (target: boolean) =>
+    target ? advanceWithPlayNext(() => cutRegularSong(true)) : cutRegularSong(false)
   const registerMediaSessionHandlers = () => {
     if ('mediaSession' in navigator) {
       // 播放
@@ -960,6 +1347,8 @@ export const useMusicAction = defineStore('musicActionId', () => {
 
     const songs = state.songs
     const { data } = await getIntelliganceList(runtimeList.id, songs.id, songs.id)
+    // 队列已被编辑或切换时，不能用发出请求时的结果覆盖它。
+    if (state.runtimeList !== runtimeList || state.orderStatusVal !== 0) return
 
     const tracks = data
       .filter((item) => !!item.songInfo)
@@ -983,8 +1372,19 @@ export const useMusicAction = defineStore('musicActionId', () => {
     persistPlayback,
     markPlaybackEnded,
     playLocalTracks,
+    playOfflineTracks,
+    pauseForSleepTimer,
+    removeOfflineTrackCache,
     enqueueLocalTrack,
+    removeFromQueue,
     removeLocalFromQueue,
+    canClearQueue,
+    clearWaitingQueue,
+    canUndoQueueClear,
+    undoQueueClear,
+    playNextTracks,
+    enqueuePlayNext,
+    removePlayNext,
     lyricLoading,
     updateState,
     updateCurrentItem,

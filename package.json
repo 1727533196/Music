@@ -1,7 +1,7 @@
 {
   "name": "music",
   "productName": "Tinglan",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Tinglan 桌面音乐播放器",
   "main": "./out/main/index.js",
   "author": "YSH",

@@ -1,4 +1,4 @@
-import { app, ipcMain, net, protocol } from 'electron'
+import { app, ipcMain, nativeImage, net, protocol } from 'electron'
 import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import {
@@ -13,10 +13,28 @@ import {
   writeFileSync
 } from 'node:fs'
 import { open, type FileHandle } from 'node:fs/promises'
-import { isAudioQuality, type AudioCacheKey, type AudioSource } from '../shared/audioCache'
+import {
+  audioQualities,
+  isAudioQuality,
+  type AudioCacheKey,
+  type AudioCacheTrackMetadata,
+  type AudioSource,
+  type OfflineAudioEntry,
+  type RemoveOfflineTrackResult
+} from '../shared/audioCache'
 
 const LIMIT = 2 * 1024 ** 3
 const MAX_FILE = 512 * 1024 ** 2
+const COVER_EDGE = 512
+const COVER_BYTES = 160 * 1024
+const COVER_INPUT_BYTES = 6 * 1024 ** 2
+const COVER_MAX_PIXELS = 16 * 1024 ** 2
+const PNG_HEADER = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+
+interface CoverRequest {
+  url: string
+  hashes: string[]
+}
 interface Entry {
   key: AudioCacheKey
   bytes: number
@@ -24,12 +42,15 @@ interface Entry {
   type: string
   used: number
   details?: string
+  metadata?: AudioCacheTrackMetadata
+  coverId?: string
 }
 interface Resource {
   hash: string
   entry: Entry
   remote?: string
   expected?: number
+  artwork?: CoverRequest
 }
 interface Download {
   resource: Resource
@@ -46,6 +67,108 @@ interface Download {
   finished: Promise<void>
 }
 
+function cleanTrackMetadata(value: unknown): AudioCacheTrackMetadata | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const { name, artists, album } = value as Partial<AudioCacheTrackMetadata>
+  const text = (item: unknown, max: number) =>
+    typeof item === 'string'
+      ? Array.from(
+          item
+            .slice(0, max * 4)
+            .replace(/[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/gu, ' ')
+            .replace(/\s+/gu, ' ')
+            .trim()
+        )
+          .slice(0, max)
+          .join('')
+      : ''
+  const safeName = text(name, 160)
+  return safeName
+    ? { name: safeName, artists: text(artists, 240), album: text(album, 160) }
+    : undefined
+}
+
+function coverRemote(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return undefined
+  try {
+    const url = new URL(value)
+    if (
+      (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+      url.username ||
+      url.password ||
+      url.port ||
+      !['music.126.net', 'music.163.com'].some(
+        (domain) => url.hostname === domain || url.hostname.endsWith('.' + domain)
+      )
+    )
+      return undefined
+    // 旧封面元数据有 HTTP 地址：只向白名单域名的 HTTPS 版本发送请求。
+    url.protocol = 'https:'
+    url.hash = ''
+    url.searchParams.set('param', COVER_EDGE + 'y' + COVER_EDGE)
+    return url.href
+  } catch {
+    return undefined
+  }
+}
+
+function coverDimensions(bytes: Buffer): [number, number] | undefined {
+  if (
+    bytes.length >= 24 &&
+    bytes.subarray(0, 8).equals(PNG_HEADER) &&
+    bytes.toString('ascii', 12, 16) === 'IHDR'
+  )
+    return [bytes.readUInt32BE(16), bytes.readUInt32BE(20)]
+  if (bytes.length < 4 || bytes.readUInt16BE(0) !== 0xffd8) return undefined
+  let offset = 2
+  while (offset + 2 < bytes.length && bytes[offset++] === 0xff) {
+    while (bytes[offset] === 0xff) offset++
+    if (offset + 3 > bytes.length) return undefined
+    const marker = bytes[offset++]
+    if (marker === 0xda || marker === 0xd9) break
+    const length = bytes.readUInt16BE(offset)
+    if (length < 2 || offset + length > bytes.length) break
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      if (length < 7) break
+      return [bytes.readUInt16BE(offset + 5), bytes.readUInt16BE(offset + 3)]
+    }
+    offset += length
+  }
+  return undefined
+}
+
+function compressCover(bytes: Buffer): Buffer | undefined {
+  const dimensions = coverDimensions(bytes)
+  if (
+    !dimensions ||
+    !dimensions[0] ||
+    !dimensions[1] ||
+    dimensions[0] * dimensions[1] > COVER_MAX_PIXELS ||
+    Math.max(...dimensions) > 8192
+  )
+    return undefined
+  const image = nativeImage.createFromBuffer(bytes)
+  if (image.isEmpty()) return undefined
+  const { width, height } = image.getSize()
+  const longest = Math.max(width, height)
+  for (const edge of [COVER_EDGE, 384, 256]) {
+    const scale = Math.min(1, edge / longest)
+    const resized =
+      scale === 1
+        ? image
+        : image.resize({
+            width: Math.max(1, Math.round(width * scale)),
+            height: Math.max(1, Math.round(height * scale)),
+            quality: 'best'
+          })
+    for (const quality of [84, 70, 56]) {
+      const jpeg = resized.toJPEG(quality)
+      if (jpeg.length && jpeg.length <= COVER_BYTES) return jpeg
+    }
+  }
+  return undefined
+}
+
 // 本地协议只接收随机令牌，不把任意磁盘路径暴露给渲染进程。
 export function createAudioCache(
   directory: string,
@@ -60,15 +183,64 @@ export function createAudioCache(
   const downloads = new Map<string, Download>()
   const leases = new Map<string, number>()
   const discarded = new Set<string>()
+  const coverOwners = new Map<string, Set<string>>()
+  const coverIdsByToken = new Map<string, string>()
+  const coverTokensById = new Map<string, string>()
+  const coverJobs = new Map<string, { controller: AbortController; promise: Promise<void> }>()
   let generation = 0
   const file = (hash: string, partial = false) =>
     join(directory, hash + (partial ? '.part' : '.audio'))
+  const coverFile = (id: string) => join(directory, id + '.cover.jpg')
+  const hasCompleteFile = (hash: string, bytes: number) => {
+    try {
+      const info = lstatSync(file(hash))
+      return info.isFile() && info.size === bytes
+    } catch {
+      return false
+    }
+  }
   const removeFile = (path: string) => {
     try {
       rmSync(path, { force: true })
     } catch {
       /* 下次启动重试清理被占用的文件。 */
     }
+  }
+  const haveCover = (id: string) => {
+    try {
+      const info = lstatSync(coverFile(id))
+      return info.isFile() && info.size > 0 && info.size <= COVER_BYTES
+    } catch {
+      return false
+    }
+  }
+  const detachCover = (hash: string, id: string) => {
+    const owners = coverOwners.get(id)
+    if (!owners?.delete(hash) || owners.size) return
+    coverOwners.delete(id)
+    coverJobs.get(id)?.controller.abort()
+    const token = coverTokensById.get(id)
+    if (token) coverIdsByToken.delete(token)
+    coverTokensById.delete(id)
+    removeFile(coverFile(id))
+    removeFile(coverFile(id) + '.tmp')
+  }
+  const attachCover = (hash: string, entry: Entry, id: string) => {
+    if (entry.coverId && entry.coverId !== id) detachCover(hash, entry.coverId)
+    entry.coverId = id
+    let owners = coverOwners.get(id)
+    if (!owners) coverOwners.set(id, (owners = new Set()))
+    owners.add(hash)
+  }
+  const coverSource = (id?: string) => {
+    if (!id || !coverOwners.has(id) || !haveCover(id)) return undefined
+    let token = coverTokensById.get(id)
+    if (!token) {
+      token = randomBytes(24).toString('hex')
+      coverTokensById.set(id, token)
+      coverIdsByToken.set(token, id)
+    }
+    return `tinglan-audio://cover/${token}`
   }
   const valid = (key: AudioCacheKey) =>
     key &&
@@ -82,6 +254,79 @@ export function createAudioCache(
     return createHash('sha256')
       .update(JSON.stringify([key.scope, key.songId, key.quality]))
       .digest('hex')
+  }
+  const coverIdFor = (key: AudioCacheKey) =>
+    createHash('sha256')
+      .update(JSON.stringify(['album-cover', key.scope, key.songId]))
+      .digest('hex')
+  const coverVariants = (key: AudioCacheKey) =>
+    audioQualities.map(({ value: quality }) => hashKey({ ...key, quality }))
+  const connectCover = (id: string, hashes: string[]) => {
+    let dirty = false
+    for (const hash of hashes) {
+      const entry = entries.get(hash)
+      if (entry && hasCompleteFile(hash, entry.bytes)) {
+        dirty ||= entry.coverId !== id
+        attachCover(hash, entry, id)
+      }
+    }
+    return dirty
+  }
+  const cacheCover = (id: string, url: string): Promise<void> => {
+    if (!coverOwners.has(id) || haveCover(id)) return Promise.resolve()
+    const active = coverJobs.get(id)
+    if (active && !active.controller.signal.aborted) return active.promise
+    if (coverJobs.size >= 4 && !active) return Promise.resolve()
+    const controller = new AbortController()
+    const job = { controller, promise: Promise.resolve() }
+    coverJobs.set(id, job)
+    job.promise = (async () => {
+      const timeout = setTimeout(() => controller.abort(), 8000)
+      const target = coverFile(id)
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+      try {
+        const response = await fetchAudio(url, {
+          signal: controller.signal,
+          redirect: 'error',
+          credentials: 'omit',
+          headers: { Accept: 'image/jpeg, image/png' }
+        })
+        reader = response.body?.getReader()
+        const type = response.headers.get('content-type')?.toLowerCase().split(';')[0].trim()
+        if (
+          response.status !== 200 ||
+          response.redirected ||
+          !reader ||
+          (type && !['image/jpeg', 'image/png', 'application/octet-stream'].includes(type)) ||
+          Number(response.headers.get('content-length')) > COVER_INPUT_BYTES
+        )
+          return
+        const chunks: Uint8Array[] = []
+        let bytes = 0
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          bytes += value.length
+          if (controller.signal.aborted || bytes > COVER_INPUT_BYTES) return
+          chunks.push(value)
+        }
+        if (controller.signal.aborted || coverJobs.get(id) !== job || !coverOwners.has(id)) return
+        const jpeg = compressCover(Buffer.concat(chunks, bytes))
+        if (!jpeg) return
+        writeFileSync(target + '.tmp', jpeg)
+        renameSync(target + '.tmp', target)
+      } catch {
+        /* 封面是可选资源，不阻塞音频缓存。 */
+      } finally {
+        clearTimeout(timeout)
+        void reader?.cancel().catch(() => {})
+        if (coverJobs.get(id) === job) {
+          coverJobs.delete(id)
+          removeFile(target + '.tmp')
+        }
+      }
+    })()
+    return job.promise
   }
   const persist = () => {
     // scope 仅在摘要中参与匹配，索引不保存账户、服务地址或远程签名链接。
@@ -105,7 +350,9 @@ export function createAudioCache(
     }
   }
   const remove = (hash: string) => {
+    const coverId = entries.get(hash)?.coverId
     entries.delete(hash)
+    if (coverId) detachCover(hash, coverId)
     for (const [token, resource] of resources) if (resource.hash === hash) resources.delete(token)
     if ((leases.get(hash) || 0) > 0 || downloads.has(hash)) discarded.add(hash)
     else {
@@ -129,23 +376,38 @@ export function createAudioCache(
       for (const [hash, entry] of JSON.parse(readFileSync(manifest, 'utf8')) as [string, Entry][]) {
         if (
           /^[a-f0-9]{64}$/.test(hash) &&
+          entry &&
           valid(entry.key) &&
           Number.isSafeInteger(entry.bytes) &&
           entry.bytes > 0 &&
           entry.bytes <= MAX_FILE &&
-          existsSync(file(hash)) &&
-          lstatSync(file(hash)).isFile() &&
-          !lstatSync(file(hash)).isSymbolicLink() &&
-          statSync(file(hash)).size === entry.bytes
-        )
-          entries.set(hash, entry)
+          hasCompleteFile(hash, entry.bytes)
+        ) {
+          const stored: Entry = {
+            key: { scope: '', songId: entry.key.songId, quality: entry.key.quality },
+            bytes: entry.bytes,
+            duration: Number.isFinite(entry.duration) && entry.duration >= 0 ? entry.duration : 0,
+            type: entry.type,
+            used: Number.isFinite(entry.used) && entry.used >= 0 ? entry.used : 0,
+            metadata: cleanTrackMetadata(entry.metadata)
+          }
+          entries.set(hash, stored)
+          if (typeof entry.coverId === 'string' && /^[a-f0-9]{64}$/.test(entry.coverId))
+            attachCover(hash, stored, entry.coverId)
+        }
       }
     }
   } catch {
     entries.clear()
+    coverOwners.clear()
   }
   // 仅清理此缓存目录中符合本模块命名规则的残片或无索引文件。
   for (const name of readdirSync(directory)) {
+    if (
+      /^[a-f0-9]{64}\.cover\.jpg(?:\.tmp)?$/.test(name) &&
+      (name.endsWith('.tmp') || !coverOwners.has(name.slice(0, 64)))
+    )
+      removeFile(join(directory, name))
     if (
       /^[a-f0-9]{64}\.(part|audio(?:\.json(?:\.tmp)?)?)$/.test(name) &&
       (name.endsWith('.part') || name.endsWith('.tmp') || !entries.has(name.slice(0, 64)))
@@ -169,16 +431,18 @@ export function createAudioCache(
     }
   }
   trim()
-  const source = (resource: Resource, cached: boolean): AudioSource => {
+  const source = (resource: Resource, cached: boolean, coverId: string): AudioSource => {
     const token = randomBytes(24).toString('hex')
     resources.set(token, resource)
     // 只保留最近的令牌，已开始的响应持有资源引用，不受淘汰影响。
     if (resources.size > 256) resources.delete(resources.keys().next().value!)
+    const artwork = resource.entry.coverId === coverId ? coverSource(coverId) : undefined
     return {
       url: `tinglan-audio://track/${token}`,
       quality: resource.entry.key.quality,
       duration: resource.entry.duration,
       details: resource.entry.details,
+      ...(artwork ? { coverUrl: artwork } : {}),
       cached
     }
   }
@@ -186,7 +450,7 @@ export function createAudioCache(
     const hash = hashKey(key),
       entry = entries.get(hash)
     if (!entry) return null
-    if (!existsSync(file(hash)) || statSync(file(hash)).size !== entry.bytes) {
+    if (!hasCompleteFile(hash, entry.bytes)) {
       remove(hash)
       persist()
       return null
@@ -199,7 +463,106 @@ export function createAudioCache(
     )
       entry.details = readFileSync(file(hash) + '.json', 'utf8')
     persist()
-    return source({ hash, entry }, true)
+    return source({ hash, entry }, true, coverIdFor(key))
+  }
+  const list = (scope: unknown): OfflineAudioEntry[] => {
+    if (typeof scope !== 'string' || !scope || scope.length > 2048) return []
+    const result: OfflineAudioEntry[] = []
+    let changed = false
+    for (const [hash, entry] of entries) {
+      const { songId, quality } = entry.key
+      if (hashKey({ scope, songId, quality }) !== hash) continue
+      if (!hasCompleteFile(hash, entry.bytes)) {
+        remove(hash)
+        changed = true
+        continue
+      }
+      const metadata = cleanTrackMetadata(entry.metadata)
+      const artwork =
+        entry.coverId === coverIdFor({ scope, songId, quality })
+          ? coverSource(entry.coverId)
+          : undefined
+      result.push({
+        songId,
+        quality,
+        duration: Number.isFinite(entry.duration) && entry.duration >= 0 ? entry.duration : 0,
+        bytes: entry.bytes,
+        used: entry.used,
+        ...(artwork ? { coverUrl: artwork } : {}),
+        ...(metadata ? { metadata } : {})
+      })
+    }
+    if (changed) persist()
+    return result.sort((a, b) => b.used - a.used)
+  }
+  const resourceHash = (keepUrl?: string) => {
+    if (typeof keepUrl !== 'string') return undefined
+    try {
+      const url = new URL(keepUrl)
+      if (url.protocol === 'tinglan-audio:' && url.hostname === 'track')
+        return resources.get(url.pathname.slice(1))?.hash
+    } catch {
+      /* 当前没有本地音频。 */
+    }
+    return undefined
+  }
+  const removeTrack = (
+    scope: string,
+    songId: number,
+    keepUrl?: string
+  ): RemoveOfflineTrackResult => {
+    if (
+      typeof scope !== 'string' ||
+      !scope.trim() ||
+      scope.length > 2048 ||
+      !Number.isSafeInteger(songId) ||
+      songId <= 0
+    )
+      throw new Error('缓存参数无效')
+    const hashes = audioQualities.map(({ value: quality }) => hashKey({ scope, songId, quality }))
+    const keep = resourceHash(keepUrl)
+    // 同一首歌的音质一起清理；只要其中一个版本还在读写，就全部保留。
+    if (hashes.some((hash) => hash === keep || leases.get(hash) || downloads.has(hash)))
+      return 'in-use'
+    if (!hashes.some((hash) => entries.has(hash))) return 'missing'
+    for (const hash of hashes) remove(hash)
+    persist()
+    return 'removed'
+  }
+  const rememberTrack = async (key: AudioCacheKey, value: unknown, coverUrl?: unknown) => {
+    if (!valid(key) || !key.scope) return
+    const metadata = cleanTrackMetadata(value)
+    const artworkUrl = coverRemote(coverUrl)
+    if (!metadata && !artworkUrl) return
+    const hash = hashKey(key)
+    const entry = entries.get(hash)
+    const artwork = artworkUrl ? { url: artworkUrl, hashes: coverVariants(key) } : undefined
+    const updateResource = (resource: Resource) => {
+      if (metadata && resource.entry !== entry) resource.entry.metadata = metadata
+      if (artwork) resource.artwork = artwork
+    }
+    const pending = downloads.get(hash)
+    if (pending && !discarded.has(hash)) updateResource(pending.resource)
+    for (const resource of resources.values()) if (resource.hash === hash) updateResource(resource)
+    if (entry && hasCompleteFile(hash, entry.bytes)) {
+      let dirty = false
+      if (
+        metadata &&
+        (metadata.name !== entry.metadata?.name ||
+          metadata.artists !== entry.metadata.artists ||
+          metadata.album !== entry.metadata.album)
+      ) {
+        entry.metadata = metadata
+        dirty = true
+      }
+      if (artwork) {
+        const id = coverIdFor(key)
+        if (connectCover(id, artwork.hashes) || dirty) persist()
+        await cacheCover(id, artwork.url)
+      } else if (dirty) {
+        persist()
+      }
+    }
   }
   const prepare = (
     value: AudioCacheKey & { url: string; size?: number; duration: number }
@@ -221,7 +584,7 @@ export function createAudioCache(
     const hash = hashKey(value)
     const pending = downloads.get(hash)
     if (pending && !pending.error && !pending.controller.signal.aborted)
-      return source(pending.resource, false)
+      return source(pending.resource, false, coverIdFor(value))
     const resource: Resource = {
       hash,
       remote: url.href,
@@ -231,10 +594,11 @@ export function createAudioCache(
         bytes: 0,
         duration: Number(value.duration) || 0,
         type: 'application/octet-stream',
-        used: Date.now()
+        used: Date.now(),
+        coverId: coverIdFor(value)
       }
     }
-    return source(resource, false)
+    return source(resource, false, coverIdFor(value))
   }
   function start(resource: Resource): Download {
     const existing = downloads.get(resource.hash)
@@ -307,9 +671,15 @@ export function createAudioCache(
         resource.entry.type = task.type
         if (task.generation === generation && !discarded.has(resource.hash)) {
           entries.set(resource.hash, resource.entry)
+          const { coverId } = resource.entry
+          if (coverId) {
+            attachCover(resource.hash, resource.entry, coverId)
+            if (resource.artwork) connectCover(coverId, resource.artwork.hashes)
+          }
           if (resource.entry.details) writeDetails(resource.hash, resource.entry.details)
           trim()
           persist()
+          if (coverId && resource.artwork) void cacheCover(coverId, resource.artwork.url)
         } else discarded.add(resource.hash)
         task.done = true
       } catch (error) {
@@ -328,11 +698,39 @@ export function createAudioCache(
   }
   async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url)
+    if (url.hostname === 'cover') {
+      if (request.method !== 'GET' && request.method !== 'HEAD')
+        return new Response(null, { status: 404 })
+      const id = coverIdsByToken.get(url.pathname.slice(1))
+      if (!id || !coverOwners.has(id) || !haveCover(id)) return new Response(null, { status: 404 })
+      try {
+        const jpeg = readFileSync(coverFile(id))
+        if (jpeg.length > COVER_BYTES || jpeg[0] !== 0xff || jpeg[1] !== 0xd8)
+          return new Response(null, { status: 404 })
+        return new Response(request.method === 'HEAD' ? null : new Uint8Array(jpeg), {
+          headers: {
+            'Content-Type': 'image/jpeg',
+            'Content-Length': String(jpeg.length),
+            'Access-Control-Allow-Origin': '*',
+            'Cache-Control': 'no-store'
+          }
+        })
+      } catch {
+        return new Response(null, { status: 404 })
+      }
+    }
     const resource = url.hostname === 'track' ? resources.get(url.pathname.slice(1)) : undefined
     if (!resource || (request.method !== 'GET' && request.method !== 'HEAD'))
       return new Response(null, { status: 404 })
     const stored = entries.get(resource.hash)
-    if (stored) resource.entry = stored
+    if (stored) {
+      if (!hasCompleteFile(resource.hash, stored.bytes)) {
+        remove(resource.hash)
+        persist()
+        return new Response(null, { status: 404 })
+      }
+      resource.entry = stored
+    }
     resource.entry.used = Date.now()
     let task: Download | undefined
     try {
@@ -460,9 +858,12 @@ export function createAudioCache(
   }
   return {
     find,
+    list,
+    removeTrack,
     prepare,
     handle,
     stats,
+    rememberTrack,
     details(key: AudioCacheKey, details: string) {
       if (typeof details !== 'string' || Buffer.byteLength(details) > 512 * 1024) return
       const hash = hashKey(key),
@@ -481,14 +882,7 @@ export function createAudioCache(
       persist()
     },
     clear(keepUrl?: string) {
-      let keep: string | undefined
-      try {
-        const url = new URL(keepUrl || '')
-        if (url.protocol === 'tinglan-audio:' && url.hostname === 'track')
-          keep = resources.get(url.pathname.slice(1))?.hash
-      } catch {
-        /* 当前没有本地音频。 */
-      }
+      const keep = resourceHash(keepUrl)
       generation++
       for (const [token, resource] of resources) if (resource.hash !== keep) resources.delete(token)
       for (const task of downloads.values()) {
@@ -510,8 +904,15 @@ export function setupAudioCache() {
   const cache = createAudioCache(join(app.getPath('userData'), 'audio-cache'))
   protocol.handle('tinglan-audio', (request) => cache.handle(request))
   ipcMain.handle('audio-cache:find', (_event, key) => cache.find(key))
+  ipcMain.handle('audio-cache:list', (_event, scope) => cache.list(scope))
+  ipcMain.handle('audio-cache:remove-track', (_event, scope, songId, keepUrl) =>
+    cache.removeTrack(scope, songId, keepUrl)
+  )
   ipcMain.handle('audio-cache:prepare', (_event, value) => cache.prepare(value))
   ipcMain.handle('audio-cache:details', (_event, key, details) => cache.details(key, details))
+  ipcMain.handle('audio-cache:remember-track', (_event, key, metadata, coverUrl) =>
+    cache.rememberTrack(key, metadata, coverUrl)
+  )
   ipcMain.handle('audio-cache:invalidate', (_event, key) => cache.invalidate(key))
   ipcMain.handle('audio-cache:stats', () => cache.stats())
   ipcMain.handle('audio-cache:clear', (_event, keepUrl) => cache.clear(keepUrl))

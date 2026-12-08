@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMusicAction } from '@/store/music'
-import { isLocalTrack, trackArtwork } from '@/utils/playbackTrack'
+import { isLocalTrack, trackArtwork, type TrackId } from '@/utils/playbackTrack'
 
+const emit = defineEmits<{ 'remove-from-queue': [id: TrackId] }>()
 const music = useMusicAction()
 const search = ref('')
 const scroller = ref<HTMLElement>()
@@ -74,7 +75,12 @@ defineExpose({ locate })
     >
       <div :style="{ height: `${tracks.length * rowHeight}px`, position: 'relative' }">
         <div :style="{ transform: `translateY(${first * rowHeight}px)` }">
-          <div v-for="track in visible" :key="track.id" class="song-sort-row">
+          <div
+            v-for="track in visible"
+            :key="track.id"
+            class="song-sort-row"
+            :data-song-id="track.id"
+          >
             <button
               type="button"
               class="list"
@@ -101,6 +107,16 @@ defineExpose({ locate })
                 >
               </span>
               <span class="time">{{ time(track.dt) }}</span>
+            </button>
+            <button
+              type="button"
+              class="queue-track-remove"
+              :disabled="track.id === music.state.songs.id"
+              :aria-label="`从待播列表移除 ${track.name}`"
+              title="从待播列表移除"
+              @click.stop="emit('remove-from-queue', track.id)"
+            >
+              <v-icon icon="mdi-playlist-remove" size="18" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -138,13 +154,17 @@ defineExpose({ locate })
   overscroll-behavior: contain;
 }
 .song-sort-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   height: 64px;
 }
 .list {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 12px;
-  width: 100%;
+  min-width: 0;
   height: 60px;
   padding: 8px 10px;
   border: 0;
@@ -160,9 +180,40 @@ defineExpose({ locate })
   background: var(--app-hover);
 }
 .list:focus-visible,
-.queue-search:focus-visible {
+.queue-search:focus-visible,
+.queue-track-remove:focus-visible {
   outline: 2px solid var(--app-accent);
   outline-offset: -2px;
+}
+.queue-track-remove {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--app-muted);
+  background: transparent;
+  opacity: 0;
+  cursor: pointer;
+}
+.queue-track-remove:disabled {
+  visibility: hidden;
+}
+.queue-track-remove:hover {
+  color: var(--app-text);
+  background: var(--app-hover);
+}
+.song-sort-row:hover .queue-track-remove,
+.song-sort-row:focus-within .queue-track-remove {
+  opacity: 1;
+}
+@media (hover: none) {
+  .queue-track-remove {
+    opacity: 1;
+  }
 }
 .song-artwork {
   display: grid;

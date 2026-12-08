@@ -201,8 +201,11 @@ export const getPlayListDetail = (id: number) =>
   request<{ id: number }, GetPlayListDetailRes>(`/playlist/detail?id=${id}`, 'get')
 
 // 获取歌曲详情
-export const getMusicDetail = (ids: string) =>
-  request<string, GetMusicDetailRes>(`/song/detail?ids=${ids}`, 'get').then((response) => {
+export const getMusicDetail = (
+  ids: string,
+  options?: { signal?: AbortSignal; silentError?: boolean; timeout?: number }
+) =>
+  request<string, GetMusicDetailRes>(`/song/detail?ids=${ids}`, 'get', options).then((response) => {
     if (!Array.isArray(response.privileges)) return response
     const privilegesById = new Map(
       response.privileges.map((privilege) => [privilege.id, privilege])

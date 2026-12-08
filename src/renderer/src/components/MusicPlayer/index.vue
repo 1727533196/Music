@@ -18,6 +18,11 @@ import { message } from '@/utils/message'
 import { useSettings } from '@/store/settings'
 import { connectDesktopLyrics } from '@/utils/desktopLyrics'
 import { playbackSeconds, sameAudioSource } from '@/utils/playbackPosition'
+import {
+  cancelSleepTimerOnTrackChange,
+  finishSleepTimerOnTrackEnd,
+  sleepTimerTrack
+} from '@/utils/sleepTimer'
 
 const orderStatus = ['icon-xihuan5', 'icon-xunhuan', 'icon-suijibofang', 'icon-danquxunhuan']
 type userAudio = {
@@ -90,7 +95,8 @@ function cancelPendingPlay() {
 
 watch(
   () => props.songs.id,
-  () => {
+  (id) => {
+    cancelSleepTimerOnTrackChange(id)
     cancelPendingPlay()
     resumeTime = null
     timeState.stop = true
@@ -463,9 +469,26 @@ const reset = (val: boolean) => {
   timeState.stop = true // 在每次play方法时都会重置stop值
 }
 const end = () => {
+  // 暂停与自然结束几乎同时发生时，已经排队的 ended 事件不应重新开播。
+  if (!isPlay.value) return
+  const element = audio.value
+  const endedCurrentTrack =
+    !timeState.stop && element?.ended && sameAudioSource(element.currentSrc, props.src)
+  if (sleepTimerTrack.value !== null && !endedCurrentTrack) return
   timeState.stop = true
   resumeTime = null
   music.markPlaybackEnded()
+  // 先消耗本首定时，再分派下一首、单曲循环或临时待播。
+  if (endedCurrentTrack && finishSleepTimerOnTrackEnd(props.songs.id)) return
+  if (!music.canClearQueue) {
+    // 队列被清空时不会再开始下一首，播放按钮和歌词也要回到停止状态。
+    cancelPendingPlay()
+    clearInterval(timer)
+    finishTransition?.()
+    isPlay.value = false
+    transitionIsPlay.value = false
+    player.pause()
+  }
   emit('playEnd')
 }
 const setOrderHandler = () => {

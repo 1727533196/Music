@@ -90,8 +90,13 @@ const lyricPublisher: LyricPublisherAPI = {
 
 const audioCache: AudioCacheAPI = {
   find: (key) => ipcRenderer.invoke('audio-cache:find', key),
+  list: (scope) => ipcRenderer.invoke('audio-cache:list', scope),
+  removeTrack: (scope, songId, keepUrl) =>
+    ipcRenderer.invoke('audio-cache:remove-track', scope, songId, keepUrl),
   prepare: (value) => ipcRenderer.invoke('audio-cache:prepare', value),
   details: (key, value) => ipcRenderer.invoke('audio-cache:details', key, value),
+  rememberTrack: (key, metadata, coverUrl) =>
+    ipcRenderer.invoke('audio-cache:remember-track', key, metadata, coverUrl),
   invalidate: (key) => ipcRenderer.invoke('audio-cache:invalidate', key),
   stats: () => ipcRenderer.invoke('audio-cache:stats'),
   clear: (keepUrl) => ipcRenderer.invoke('audio-cache:clear', keepUrl)

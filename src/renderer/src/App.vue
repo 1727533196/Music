@@ -21,6 +21,7 @@ import { connectDeviceVolume } from '@/utils/deviceVolume'
 import { useSettings } from '@/store/settings'
 import { useDesktopLyrics } from '@/store/desktopLyrics'
 import { connectPhoneRemote } from '@/utils/phoneRemote'
+import { connectSleepTimer } from '@/utils/sleepTimer'
 import PhoneRemoteApproval from '@/components/PhoneRemoteApproval.vue'
 import { useContextMenu } from './components/ContextMenu/useContextMenu'
 
@@ -38,6 +39,7 @@ let stopWindowVisibility: (() => void) | undefined
 let stopShortcuts: (() => void) | undefined
 let stopDeviceVolume: (() => void) | undefined
 let stopPhoneRemote: (() => void) | undefined
+let stopSleepTimer: (() => void) | undefined
 const updates = useUpdates()
 const refresh = ref(0) // 登录完成后强制刷新组件
 const bodyRef = ref<HTMLElement | null>(null)
@@ -63,6 +65,7 @@ onMounted(() => {
   if (audioInstance.value !== undefined) {
     window.$audio = audioInstance.value!
     stopPhoneRemote = connectPhoneRemote()
+    stopSleepTimer = connectSleepTimer(() => void music.pauseForSleepTimer())
     console.log('初始化全局$audio：', window.$audio)
   }
   stopDeviceVolume = connectDeviceVolume(store, () => audioInstance.value?.el)
@@ -118,6 +121,7 @@ onUnmounted(() => {
   stopShortcuts?.()
   stopDeviceVolume?.()
   stopPhoneRemote?.()
+  stopSleepTimer?.()
 })
 </script>
 
