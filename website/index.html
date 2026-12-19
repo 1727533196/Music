@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#ffffff" />
+    <title>Tinglan — Windows 桌面音乐播放器</title>
+    <meta
+      name="description"
+      content="Tinglan 是一款开源的 Windows 桌面音乐播放器。一起听网易云音乐和本地收藏，体验逐字歌词、流体背景、离线播放与手机遥控。"
+    />
+    <link rel="icon" href="assets/tinglan.png" />
+    <script>
+      // Resolve the palette before loading CSS so a saved dark theme never flashes white.
+      ;(() => {
+        const key = 'tinglan.website.theme'
+        const system = matchMedia('(prefers-color-scheme: dark)')
+        const bar = document.querySelector('meta[name="theme-color"]')
+        let preference = 'system'
+
+        function apply(value) {
+          preference = value === 'light' || value === 'dark' ? value : 'system'
+          const dark = preference === 'dark' || (preference === 'system' && system.matches)
+          document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+          bar.content = dark ? '#0c0c10' : '#ffffff'
+        }
+
+        try {
+          apply(localStorage.getItem(key))
+        } catch {
+          apply('system')
+        }
+        system.addEventListener('change', () => apply(preference))
+        document.addEventListener('DOMContentLoaded', () => {
+          const picker = document.querySelector('.themes')
+          picker.querySelector('input[value="' + preference + '"]').checked = true
+          picker.hidden = false
+          picker.addEventListener('change', (event) => {
+            apply(event.target.value)
+            try {
+              localStorage.setItem(key, preference)
+            } catch {
+              // Private browsing may only allow a choice for this page.
+            }
+          })
+        })
+      })()
+    </script>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="main.js"></script>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="symbols" aria-hidden="true">
+      <symbol id="windows" viewBox="0 0 24 24">
+        <path
+          fill="currentColor"
+          stroke="none"
+          d="M1 1h10.2v10.2H1zm11.8 0H23v10.2H12.8zM1 12.8h10.2V23H1zm11.8 0H23V23H12.8z"
+        />
+      </symbol>
+      <symbol id="github" viewBox="0 0 24 24">
+        <path
+          fill="currentColor"
+          stroke="none"
+          d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.59.1.8-.25.8-.56v-2.18c-3.25.71-3.94-1.38-3.94-1.38-.53-1.35-1.3-1.71-1.3-1.71-1.06-.73.08-.72.08-.72 1.18.08 1.8 1.21 1.8 1.21 1.04 1.79 2.73 1.27 3.4.97.1-.76.41-1.27.74-1.56-2.6-.3-5.33-1.3-5.33-5.78 0-1.28.46-2.33 1.2-3.15-.12-.3-.52-1.49.12-3.1 0 0 .98-.31 3.22 1.21a11.16 11.16 0 0 1 5.84 0c2.23-1.52 3.21-1.2 3.21-1.2.65 1.6.25 2.79.13 3.09.75.82 1.2 1.87 1.2 3.15 0 4.49-2.74 5.47-5.35 5.77.42.36.8 1.08.8 2.17v3.21c0 .32.2.68.8.56A11.7 11.7 0 0 0 12 .6Z"
+        />
+      </symbol>
+      <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13" /></symbol>
+      <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></symbol>
+      <symbol id="expand" viewBox="0 0 24 24">
+        <path d="M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6" />
+      </symbol>
+      <symbol id="pause" viewBox="0 0 24 24"><path d="M8 6v12m8-12v12" stroke-width="4" /></symbol>
+      <symbol id="play" viewBox="0 0 24 24">
+        <path fill="currentColor" d="M7 5 19 12 7 19Z" />
+      </symbol>
+    </svg>
+    <main>
+      <section id="top" class="hero" aria-labelledby="headline">
+        <div class="intro">
+          <div class="sound" aria-hidden="true">
+            <svg viewBox="0 0 1440 370" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="tint">
+                  <stop stop-color="#fc7ca9" />
+                  <stop offset=".18" stop-color="#c478f4" />
+                  <stop offset=".4" stop-color="#8e77ff" stop-opacity="0" />
+                  <stop offset=".6" stop-color="#9777ff" stop-opacity="0" />
+                  <stop offset=".82" stop-color="#857dfd" />
+                  <stop offset="1" stop-color="#53bcff" />
+                </linearGradient>
+              </defs>
+              <g stroke="url(#tint)" stroke-width=".85" fill="none" id="waves"></g>
+            </svg>
+          </div>
+          <div class="masthead wrap">
+            <div class="brand">
+              <img src="assets/tinglan.png" width="48" height="48" alt="" />Tinglan
+            </div>
+            <div class="themes" role="radiogroup" aria-label="官网主题" hidden>
+              <label title="浅色">
+                <input type="radio" name="theme" value="light" aria-label="浅色" />
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4" />
+                  <path
+                    d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"
+                  />
+                </svg>
+              </label>
+              <label title="深色">
+                <input type="radio" name="theme" value="dark" aria-label="深色" />
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M21 13a9 9 0 1 1-10-10 7.1 7.1 0 0 0 10 10Z" />
+                </svg>
+              </label>
+              <label title="跟随系统">
+                <input type="radio" name="theme" value="system" aria-label="跟随系统" />
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="2.5" y="4" width="19" height="13" rx="2" />
+                  <path d="M12 17v3.5M8 20.5h8" />
+                </svg>
+              </label>
+            </div>
+          </div>
+          <h1 id="headline">听见旋律<br /><span>看见色彩</span></h1>
+          <p class="subtitle">把网易云音乐和本地收藏，<wbr />放进同一个桌面播放器。</p>
+          <div class="actions">
+            <a
+              class="button primary"
+              href="https://github.com/1727533196/Music/releases/latest/download/install-win.exe"
+              aria-label="下载 Tinglan Windows x64 安装包"
+            >
+              <svg aria-hidden="true"><use href="#windows" /></svg>下载 Windows 版
+            </a>
+            <a
+              class="button secondary"
+              href="https://github.com/1727533196/Music"
+              target="_blank"
+              rel="noopener"
+            >
+              <svg aria-hidden="true"><use href="#github" /></svg>GitHub<svg
+                class="out"
+                aria-hidden="true"
+              >
+                <use href="#external" />
+              </svg>
+            </a>
+          </div>
+        </div>
+
+        <div
+          class="gallery wrap"
+          aria-label="Tinglan 界面预览"
+          role="region"
+          aria-roledescription="轮播图"
+        >
+          <div class="stack">
+            <button class="screen" data-side="left" data-title="推荐首页" aria-label="查看推荐首页">
+              <img
+                src="assets/home.jpg"
+                alt="每日推荐与最近播放"
+                width="1150"
+                height="750"
+                draggable="false"
+              />
+            </button>
+            <button
+              class="screen"
+              data-side="front"
+              data-title="逐字歌词"
+              aria-label="放大逐字歌词"
+            >
+              <video
+                src="assets/lyrics.mp4"
+                poster="assets/lyrics.jpg"
+                width="1150"
+                height="750"
+                muted
+                playsinline
+                loop
+                preload="none"
+                aria-label="封面取色与逐字歌词实录，无声"
+              ></video>
+            </button>
+            <button
+              class="screen"
+              data-side="right"
+              data-title="歌单资料库"
+              aria-label="查看歌单资料库"
+            >
+              <img
+                src="assets/library.jpg"
+                alt="按封面浏览收藏和自建歌单"
+                width="1150"
+                height="750"
+                draggable="false"
+              />
+            </button>
+          </div>
+          <div class="gallery-bar">
+            <button class="icon previous" aria-label="上一张">
+              <svg aria-hidden="true"><use href="#chevron" /></svg>
+            </button>
+            <span class="current" aria-live="polite">逐字歌词</span>
+            <button class="icon next" aria-label="下一张">
+              <svg aria-hidden="true"><use href="#chevron" /></svg>
+            </button>
+            <span class="divider"></span>
+            <button class="icon motion" aria-label="播放歌词演示">
+              <svg aria-hidden="true"><use href="#play" /></svg>
+            </button>
+            <button class="icon zoom" aria-label="放大界面预览">
+              <svg aria-hidden="true"><use href="#expand" /></svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap features" aria-label="功能亮点">
+        <article>
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M3 14v4m5-9v14m5-19v24m6-18v12m5-15v18m5-12v6" />
+          </svg>
+          <h2>逐字歌词，随歌流动</h2>
+          <p>歌词逐字亮起，背景随封面变色。切到其他窗口，也能看着桌面歌词跟唱。</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <circle cx="13.8" cy="13.8" r="10.4" />
+            <path d="m21.5 21.5 7.3 7.3M15 16V9.5l4 1.3" />
+            <ellipse cx="12.8" cy="16.6" rx="2.3" ry="1.8" fill="currentColor" />
+          </svg>
+          <h2>本地和在线，一起搜</h2>
+          <p>输入歌名，本地音乐、离线缓存和在线曲库分组显示，想听哪个版本就选哪个。</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <path
+              d="M8.5 23.5a6.2 6.2 0 0 1-1.2-12.3 9 9 0 0 1 17.5 1.4 5.6 5.6 0 0 1-1.2 11M16 15v13m-5-5 5 5 5-5"
+            />
+          </svg>
+          <h2>断了网，也能听</h2>
+          <p>完整缓存的歌曲和封面会留在电脑上。打开「离线可播」，没网也能继续听。</p>
+        </article>
+      </section>
+
+      <section class="wrap remote" aria-labelledby="remote-heading">
+        <div>
+          <h2 id="remote-heading">电脑放歌，<br />手机切歌。</h2>
+          <p>
+            躺下了，不用再起身。用手机浏览器扫码配对，就能暂停、拖动进度条，或从待播列表里选下一首。
+          </p>
+          <a class="link pairing" href="#pair"
+            >如何连接手机<svg aria-hidden="true"><use href="#chevron" /></svg
+          ></a>
+        </div>
+        <div class="demo">
+          <video
+            src="assets/remote.mp4"
+            poster="assets/remote.jpg"
+            controls
+            playsinline
+            muted
+            width="1280"
+            height="720"
+            preload="none"
+            aria-label="手机遥控演示：暂停、继续、切换歌曲。无声，有画面说明。"
+          ></video>
+          <button hidden class="watch" aria-label="播放手机遥控演示">
+            <svg aria-hidden="true"><use href="#play" /></svg>
+          </button>
+        </div>
+      </section>
+
+      <section class="wrap faq" aria-labelledby="faq-heading">
+        <h2 id="faq-heading">常见问题</h2>
+        <div class="questions">
+          <details>
+            <summary>支持哪些系统？需要自己搭建服务吗？</summary>
+            <p>
+              目前提供 Windows x64 安装包，已包含所需的本地服务。下载安装后即可使用，不需要另外安装
+              Node.js 或配置 API。
+            </p>
+          </details>
+          <details>
+            <summary>不登录可以听歌吗？</summary>
+            <p>
+              可以。在「本地音乐」中添加文件或文件夹即可播放，导入不会自动上传。在线歌曲可用的音质和试听范围取决于音乐平台与账号权限。
+            </p>
+          </details>
+          <details id="pair">
+            <summary>手机怎么遥控电脑上的音乐？</summary>
+            <p>
+              让手机和电脑连接到同一个可信的家庭局域网。在电脑的「设置 →
+              手机遥控」里开启遥控，用手机扫码打开配对页面，再在电脑上确认允许。声音仍从电脑播放。连接未加密，请勿在公共
+              Wi-Fi 下使用。
+            </p>
+          </details>
+          <details>
+            <summary>切换耳机和音箱后，需要重新调音量吗？</summary>
+            <p>
+              不用。Tinglan 会分别记住不同输出设备的播放音量。切回用过的设备时，就会恢复上次的音量。
+            </p>
+          </details>
+          <details>
+            <summary>如何更新到新版本？</summary>
+            <p>
+              在「设置 → 通用与关于 → 应用更新」里检查更新，也可以从
+              <a
+                href="https://github.com/1727533196/Music/releases/latest"
+                target="_blank"
+                rel="noopener"
+                >GitHub Releases</a
+              >
+              获取最新版安装包。
+            </p>
+          </details>
+        </div>
+      </section>
+
+      <section class="download" id="download" aria-labelledby="download-heading">
+        <img src="assets/tinglan.png" width="90" height="90" alt="" loading="lazy" />
+        <h2 id="download-heading">下载 Tinglan</h2>
+        <p>
+          Windows x64<span aria-hidden="true">·</span
+          ><a
+            href="https://github.com/1727533196/Music/releases/latest"
+            target="_blank"
+            rel="noopener"
+            >更新日志<svg class="out" aria-hidden="true">
+              <use href="#external" /></svg
+          ></a>
+        </p>
+        <a
+          class="button primary"
+          href="https://github.com/1727533196/Music/releases/latest/download/install-win.exe"
+          ><svg aria-hidden="true"><use href="#windows" /></svg>下载 Windows 版</a
+        >
+      </section>
+    </main>
+
+    <footer class="wrap">
+      <a href="#top" aria-label="Tinglan，回到顶部">© Tinglan</a>
+      <nav aria-label="相关链接">
+        <a href="https://github.com/1727533196/Music/releases" target="_blank" rel="noopener"
+          >历史版本</a
+        >
+        <a href="https://github.com/1727533196/Music/issues" target="_blank" rel="noopener"
+          >问题反馈</a
+        >
+        <a href="https://github.com/1727533196/Music" target="_blank" rel="noopener"
+          >GitHub <svg aria-hidden="true" class="out"><use href="#external" /></svg
+        ></a>
+      </nav>
+    </footer>
+
+    <dialog aria-label="放大界面预览">
+      <div class="viewer"></div>
+      <button class="icon close" aria-label="关闭预览" autofocus>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19" /></svg>
+      </button>
+    </dialog>
+  </body>
+</html>
