@@ -275,8 +275,40 @@ h1 span {
   transform: scale(0.97);
 }
 
+.film-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-top: 12px;
+  font-size: 16px;
+  font-weight: 600;
+  border-radius: 8px;
+}
+.film-link svg {
+  color: var(--purple);
+  width: 22px;
+  height: 22px;
+  transition: transform 0.2s;
+}
+.film-link span {
+  border-left: 1px solid var(--border);
+  padding-left: 10px;
+  margin-left: 2px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--muted);
+}
+.film-link:hover {
+  color: var(--link-hover);
+}
+.film-link:hover svg {
+  transform: scale(1.08);
+}
 .gallery {
-  margin-top: clamp(52px, 8vh, 102px);
+  margin-top: clamp(26px, 4vh, 54px);
   padding-bottom: 74px;
 }
 .stack {
@@ -404,6 +436,19 @@ dialog::backdrop {
   width: min(1440px, 94vw, 126dvh);
   border-radius: 12px;
   box-shadow: 0 22px 90px #0004;
+}
+.viewer .film {
+  width: min(1440px, 94vw, 145dvh);
+  aspect-ratio: 16 / 9;
+  background: #08080c;
+}
+.viewer .film-error {
+  display: block;
+  width: auto;
+  padding: 24px;
+  background: var(--page);
+  color: var(--ink);
+  text-decoration: underline;
 }
 .close {
   position: absolute;
@@ -715,7 +760,7 @@ footer nav {
   }
   .gallery {
     width: 100%;
-    margin-top: 52px;
+    margin-top: 24px;
     padding-bottom: 43px;
   }
   .stack {
