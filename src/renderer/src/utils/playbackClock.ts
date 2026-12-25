@@ -143,6 +143,10 @@ export function createPlaybackClock() {
     direct,
     arm,
     cancel,
+    analysisOutput(element: HTMLAudioElement) {
+      const output = outputs.get(element)
+      return output?.delay ?? output?.source
+    },
     tailMs(element: HTMLAudioElement, next: HTMLAudioElement) {
       const latency = outputs.get(element)?.latency
       if (primed || !latency || context?.state !== 'running') return 0

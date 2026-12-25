@@ -9,6 +9,9 @@ const backgrounds = [
   { value: 'shader' as const, name: '流体', description: '色彩流动，随音乐呼吸', sample: 'fluid' },
   { value: 'rgb' as const, name: '纯色', description: '简洁背景，专注歌词', sample: 'solid' }
 ]
+function changeIntensity(event: Event) {
+  settings.setState({ fluidIntensity: (event.target as HTMLInputElement).valueAsNumber })
+}
 const updateBold = (value: boolean | null) => {
   if (typeof value !== 'boolean') return
   settings.setState({ bold: value })
@@ -124,6 +127,36 @@ const updateBold = (value: boolean | null) => {
         </label>
       </div>
     </div>
+    <template v-if="settings.state.lyricBg === 'shader'">
+      <div class="setting-item setting-item-compact">
+        <SettingItem label="流体律动" description="让歌词背景的色块随音乐节奏起伏。" />
+        <v-switch
+          :model-value="settings.state.fluidBeat"
+          aria-label="流体律动"
+          density="compact"
+          color="var(--app-accent)"
+          hide-details
+          @update:model-value="settings.setState({ fluidBeat: !!$event })"
+        />
+      </div>
+      <div v-if="settings.state.fluidBeat" class="setting-item setting-item-compact">
+        <SettingItem label="律动强度" description="数值越高，色块的起伏越明显。" />
+        <div class="fluid-strength">
+          <input
+            id="fluid-strength"
+            type="range"
+            min="0"
+            max="150"
+            step="1"
+            aria-label="律动强度"
+            :aria-valuetext="settings.state.fluidIntensity + '%'"
+            :value="settings.state.fluidIntensity"
+            @input="changeIntensity"
+          />
+          <output for="fluid-strength">{{ settings.state.fluidIntensity }}%</output>
+        </div>
+      </div>
+    </template>
     <div class="setting-item setting-item-compact">
       <SettingItem label="加粗文字" description="提高界面文字的辨识度。" />
       <v-switch
@@ -139,6 +172,25 @@ const updateBold = (value: boolean | null) => {
 </template>
 
 <style lang="less" scoped>
+.fluid-strength {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+
+  input {
+    width: clamp(110px, 18vw, 230px);
+    accent-color: var(--app-accent);
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+  }
+
+  output {
+    width: 5ch;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
 @import '../index.less';
 .appearance-section {
   margin-bottom: 8px;

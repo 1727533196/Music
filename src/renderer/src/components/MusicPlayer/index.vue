@@ -18,6 +18,7 @@ import { message } from '@/utils/message'
 import { useSettings } from '@/store/settings'
 import { connectDesktopLyrics } from '@/utils/desktopLyrics'
 import { watchMediaEvents } from '@/utils/mediaEvents'
+import { bindFluidOutput } from '@/utils/fluidBeat'
 import { createPlaybackClock, supportsPlaybackClock } from '@/utils/playbackClock'
 import { playable, waitForPlayable } from '@/utils/standby'
 import { playbackSeconds, sameAudioSource } from '@/utils/playbackPosition'
@@ -56,6 +57,10 @@ const secondDeck = shallowRef<HTMLAudioElement>()
 const audio = shallowRef<HTMLAudioElement>()
 const standby = shallowRef<HTMLAudioElement>()
 const clock = createPlaybackClock()
+const unbindFluid = bindFluidOutput(() => {
+  const current = audio.value
+  return current && !current.paused && !current.ended ? clock.analysisOutput(current) : undefined
+})
 const routedDeck = new WeakMap<HTMLAudioElement, HTMLAudioElement>()
 let canPrime: (() => boolean) | undefined
 const music = useMusicAction()
@@ -364,6 +369,7 @@ onBeforeUnmount(() => {
   finishTransition?.()
   music.cancelPreload()
   audio.value!.oncanplay = null
+  unbindFluid()
   clock.dispose()
   setSource(audio, '')
   preload('')

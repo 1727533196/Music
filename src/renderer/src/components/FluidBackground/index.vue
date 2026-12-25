@@ -56,9 +56,11 @@
 
 <script setup>
 import { onMounted, onUnmounted, ref, watch, reactive, nextTick } from 'vue'
+import { createFluidBeat } from '@/utils/fluidBeat'
 import * as THREE from 'three'
 const props = defineProps({
   // 父层负责告知遮挡/页面切换状态；滚出视口由组件自身判断。
+  beatStrength: { type: Number, default: 0 },
   active: { type: Boolean, default: true },
   /**
    * 主色调数组，每个颜色为 [R, G, B] 格式
@@ -159,6 +161,10 @@ let initFrameId = null
 let intersectionObserver
 let intersecting = false
 let disposed = false
+const beat = createFluidBeat()
+watch(() => props.beatStrength, strength => {
+  if (!strength) beat.reset()
+})
 let animationTime = 0
 let targetColors = [] // 目标颜色数组
 let blobPhaseOffset = 0 // 色球相位偏移（只影响色球位置，不影响流场）
@@ -179,6 +185,7 @@ function shouldAnimate() {
 }
 
 function stopAnimation() {
+  beat.reset()
   if (animFrameId !== null) cancelAnimationFrame(animFrameId)
   animFrameId = null
   if (clock?.running) clock.stop()
@@ -294,6 +301,7 @@ function init() {
     iResolution:   { value: new THREE.Vector2(w, h) },
     uSeed:         { value: instanceSeed },
     uBlobPhase:    { value: 0.0 },  // 新增：色球相位偏移 uniform
+    uEnergy:       { value: beat.energy         },
     uSpeed:        { value: config.speed        },
     uCurlStrength: { value: config.curlStrength },
     uBlobScale:    { value: config.blobScale    },
@@ -343,7 +351,9 @@ function onWindowResize() {
 function animate() {
   animFrameId = null
   if (!shouldAnimate() || !renderer || !scene || !camera || !uniforms || !clock) return
-  animationTime += clock.getDelta()
+  const dt = clock.getDelta()
+  if (props.beatStrength > 0) beat.update(Math.min(dt, 0.1), props.beatStrength)
+  animationTime += dt * (1 + beat.energy[0] * 0.26)
   uniforms.iTime.value = animationTime
 
   // 颜色过渡动画：每帧向目标颜色插值
@@ -406,6 +416,7 @@ function buildFrag() {
     uniform float uSeed;
     uniform float uBlobPhase;  /* 新增：色球相位偏移（只影响色球位置） */
     uniform float uSpeed;
+    uniform float uEnergy[6];
     uniform float uCurlStrength; /* 旋转流场强度 */
     uniform float uBlobScale;
     uniform float uBrightness;
@@ -576,7 +587,7 @@ function buildFrag() {
        * uCurlStrength 控制每步大小
        */
       vec2 warpedUv = uv;
-      float stepSize = uCurlStrength * 0.04;
+      float stepSize = uCurlStrength * 0.04 * (1.0 + .08*uEnergy[0]+.04*uEnergy[2]);
 
       /* 4步积分，平衡效果与性能 */
       for (int step = 0; step < 4; step++) {
@@ -599,7 +610,9 @@ function buildFrag() {
         if (float(i) >= uBlobCount) break;
 
         float fi  = float(i);
-        vec2  pos = blobBasePos(fi, t);
+        float e = uEnergy[i];
+        vec2 pos = blobBasePos(fi, t);
+        pos += e * (0.074 - 0.005*fi) * vec2(cos(fi*2.4+t*.6),sin(fi*2.4+t*.6));
         vec2  posAsp = vec2(pos.x * aspect, pos.y);
 
         float dist = distance(sampleAsp, posAsp) / uBlobScale;
@@ -609,9 +622,9 @@ function buildFrag() {
 
         /* 呼吸动画：各色球周期性脉动 */
         float breath = 0.75 + 0.25 * sin(t * (0.4 + fi * 0.13) + fi * 1.9);
-        w *= breath;
+        w *= breath * (1.0+e*(1.9-.15*fi));
 
-        colorSum  += getColor(fi) * w;
+        colorSum  += getColor(fi) * w * (1.0+.095*e);
         weightSum += w;
       }
 

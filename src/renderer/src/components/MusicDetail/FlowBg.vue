@@ -42,7 +42,7 @@ onMounted(() => {
 
         // 确保有颜色才更新，避免传入空数组
         if (colors && colors.length > 0) {
-          bestColors.value = colors
+          bestColors.value = colors.map((color) => color.map(Number))
         }
 
         music.updateBgColor(colors)
@@ -67,6 +67,7 @@ onMounted(() => {
       v-if="settings.state.lyricBg === 'shader'"
       :main-color="bestColors"
       :active="props.active"
+      :beat-strength="settings.state.fluidBeat ? settings.state.fluidIntensity / 100 : 0"
     />
     <div v-show="settings.state.lyricBg !== 'shader'">
       <div id="gradual1" />

@@ -4,7 +4,6 @@ import { useRoute } from 'vue-router'
 import { useMusicAction } from '@/store/music'
 import { getUserAccountFn } from '@/utils/userInfo'
 import { useFlags } from '@/store/flags'
-import { usePunchCard } from '@/store/punchCard'
 import Header from '@/layout/BaseHeader/index.vue'
 import Bottom from '@/layout/BaseBottom/index.vue'
 import MusicDetail from '@/components/MusicDetail/index.vue'
@@ -12,7 +11,6 @@ import MusicPlayer, { MusicPlayerInstanceType } from '@/components/MusicPlayer/i
 import Login from '@/components/Login/index.vue'
 import { useUserInfo } from '@/store'
 import PlayListDrawer from '@/components/PlayListDrawer/index.vue'
-import PunchCardReminder from '@/components/PunchCardReminder/index.vue'
 import MessageHost from '@/components/MessageHost/index.vue'
 import UpdateNotice from '@/components/UpdateNotice/index.vue'
 import { useUpdates } from '@/store/updates'
@@ -27,7 +25,6 @@ import { useContextMenu } from './components/ContextMenu/useContextMenu'
 
 const audioInstance = ref<MusicPlayerInstanceType>()
 const login = ref()
-const punchCardRef = ref()
 const music = useMusicAction()
 const flags = useFlags()
 const route = useRoute()
@@ -78,7 +75,6 @@ onMounted(() => {
     document.body.classList.add('bold')
   }
 
-  startPunchCardTimer()
   stopShortcuts = initializeShortcuts()
 })
 store.addEvent('login', () => {
@@ -86,38 +82,10 @@ store.addEvent('login', () => {
 })
 getUserAccountFn()
 
-// ─── 打卡提醒定时器 ──────────────────────────────────────────────
-let punchCardTimer: ReturnType<typeof setInterval> | null = null
-
-function startPunchCardTimer(): void {
-  const punchCard = usePunchCard()
-  // 每分钟检查一次是否需要弹出提醒
-  punchCardTimer = setInterval(() => {
-    if (punchCard.shouldShowReminder()) {
-      punchCardRef.value?.show()
-    }
-  }, 60000)
-
-  // 启动时立即检查一次
-  setTimeout(() => {
-    if (punchCard.shouldShowReminder()) {
-      punchCardRef.value?.show()
-    }
-  }, 3000)
-}
-
-function stopPunchCardTimer(): void {
-  if (punchCardTimer) {
-    clearInterval(punchCardTimer)
-    punchCardTimer = null
-  }
-}
-
 onUnmounted(() => {
   stopWindowVisibility?.()
   desktopLyrics.disconnect()
   updates.disconnect()
-  stopPunchCardTimer()
   stopShortcuts?.()
   stopDeviceVolume?.()
   stopPhoneRemote?.()
@@ -181,7 +149,6 @@ onUnmounted(() => {
     </template>
   </Bottom>
   <Login ref="login"></Login>
-  <PunchCardReminder ref="punchCardRef"></PunchCardReminder>
   <MessageHost />
 </template>
 
