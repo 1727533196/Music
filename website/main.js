@@ -19,6 +19,8 @@ const lyrics = stack.querySelector('video')
 const motion = gallery.querySelector('.motion')
 const viewer = document.querySelector('dialog')
 const container = viewer.querySelector('.viewer')
+const filmLink = document.querySelector('.film-link')
+const demo = document.querySelector('.demo video')
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 let active = screens.findIndex((screen) => screen.dataset.side === 'front')
 let animateLyrics = !reduced.matches
@@ -68,17 +70,47 @@ function selectScreen(index) {
   syncVideo()
 }
 
-function enlarge() {
-  const media = screens[active].firstElementChild.cloneNode(true)
+function showPreview(media, label) {
+  demo.pause()
+  viewer.setAttribute('aria-label', label)
   container.replaceChildren(media)
   viewer.showModal()
   syncVideo()
+}
+
+function enlarge() {
+  const media = screens[active].firstElementChild.cloneNode(true)
+  showPreview(media, '放大界面预览')
   if (media instanceof HTMLVideoElement) {
     media.controls = true
     media.currentTime = lyrics.currentTime
     if (animateLyrics) media.play().catch(() => {})
   }
 }
+
+filmLink.addEventListener('click', (event) => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !viewer.showModal) return
+  event.preventDefault()
+
+  const film = document.createElement('video')
+  film.className = 'film'
+  film.controls = true
+  film.playsInline = true
+  film.setAttribute('aria-label', 'Tinglan 宣传片：听见旋律，看见色彩')
+  film.poster = 'assets/tinglan-film.webp'
+  film.addEventListener('error', () => {
+    const link = document.createElement('a')
+    link.className = 'film-error'
+    link.href = filmLink.href
+    link.textContent = '视频加载失败，点击直接打开宣传片'
+    film.replaceWith(link)
+  })
+  film.src = filmLink.href
+  showPreview(film, 'Tinglan 宣传片')
+  film.play().catch(() => {
+    // If playback requires another tap, the native controls are still available.
+  })
+})
 
 viewer.querySelector('.close').addEventListener('click', () => viewer.close())
 viewer.addEventListener('click', (event) => {
@@ -88,7 +120,9 @@ viewer.addEventListener('close', () => {
   const movie = container.querySelector('video')
   if (movie) {
     movie.pause()
-    lyrics.currentTime = movie.currentTime
+    if (!movie.classList.contains('film')) lyrics.currentTime = movie.currentTime
+    movie.removeAttribute('src')
+    movie.load()
   }
   container.replaceChildren()
   syncVideo()
@@ -123,7 +157,6 @@ stack.addEventListener('touchend', (event) => {
 })
 syncVideo()
 
-const demo = document.querySelector('.demo video')
 const watch = document.querySelector('.watch')
 function showPoster() {
   demo.controls = false
