@@ -16,7 +16,14 @@ const accountOpen = ref(false)
 const desktopWindow = isElectron()
 const macWindow = desktopWindow && isMacOs()
 const windowControls = desktopWindow && !macWindow
-const libraryPaths = ['/library', '/play-list', '/lately', '/detail', '/user-cover']
+const libraryPaths = [
+  '/library',
+  '/offline-music',
+  '/play-list',
+  '/lately',
+  '/detail',
+  '/user-cover'
+]
 const activeSection = computed(() => {
   if (libraryPaths.includes(route.path)) return '/library'
   if (route.path === '/local') return '/local'

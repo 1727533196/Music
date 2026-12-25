@@ -193,16 +193,22 @@ export const getUserPlayListMusic = (id: number) =>
   request(`/playlist/track/all?id=${id}&limit=10&offset=0`, 'get')
 
 // 获取音乐url
-export const getMusicUrl = (id: number, level: AudioQuality = 'lossless') =>
-  request<string, GetMusicUrlRes>(`/song/url/v1?id=${id}&level=${level}`, 'get')
+export const getMusicUrl = (
+  id: number,
+  level: AudioQuality = 'lossless',
+  options?: { signal?: AbortSignal; silentError?: boolean; timeout?: number }
+) => request<string, GetMusicUrlRes>(`/song/url/v1?id=${id}&level=${level}`, 'get', options)
 
 // 获取歌单详情  可以获取歌单全部歌曲
 export const getPlayListDetail = (id: number) =>
   request<{ id: number }, GetPlayListDetailRes>(`/playlist/detail?id=${id}`, 'get')
 
 // 获取歌曲详情
-export const getMusicDetail = (ids: string) =>
-  request<string, GetMusicDetailRes>(`/song/detail?ids=${ids}`, 'get').then((response) => {
+export const getMusicDetail = (
+  ids: string,
+  options?: { signal?: AbortSignal; silentError?: boolean; timeout?: number }
+) =>
+  request<string, GetMusicDetailRes>(`/song/detail?ids=${ids}`, 'get', options).then((response) => {
     if (!Array.isArray(response.privileges)) return response
     const privilegesById = new Map(
       response.privileges.map((privilege) => [privilege.id, privilege])

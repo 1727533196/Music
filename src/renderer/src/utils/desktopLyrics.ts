@@ -1,4 +1,5 @@
 import { watch } from 'vue'
+import { watchMediaEvents } from './mediaEvents'
 import { useMusicAction } from '@/store/music'
 import type { DesktopLyricLine } from '../../../shared/desktopLyrics'
 
@@ -34,7 +35,7 @@ export function desktopLyricLines(input: unknown, durationMs: number): DesktopLy
   return lines
 }
 
-export function connectDesktopLyrics(element: HTMLAudioElement): () => void {
+export function connectDesktopLyrics(getElement: () => HTMLAudioElement): () => void {
   const api = window.desktopLyrics,
     publisher = window.lyricPublisher
   if (!api || !publisher) return () => {}
@@ -49,11 +50,12 @@ export function connectDesktopLyrics(element: HTMLAudioElement): () => void {
   const publishClock = () => {
     if (!connected || !enabled || stopped) return
     // 切歌期间音频元素可能仍指向上一首，不能把旧歌曲的进度发给新歌词。
+    const element = getElement()
     const current = !!music.state.musicUrl && element.getAttribute('src') === music.state.musicUrl
     publisher.clock({
       revision,
       sequence: ++sequence,
-      positionMs: current ? (element.currentTime || 0) * 1000 : 0,
+      positionMs: current ? (window.$audio?.time ?? element.currentTime) * 1000 : 0,
       sampledAt: Date.now(),
       rate: element.playbackRate || 1,
       playing: current && !element.paused && !element.ended,
@@ -93,25 +95,24 @@ export function connectDesktopLyrics(element: HTMLAudioElement): () => void {
     publishTrack,
     { flush: 'post' }
   )
-  const eventNames = [
-    'playing',
-    'play',
-    'pause',
-    'waiting',
-    'seeking',
-    'seeked',
-    'ratechange',
-    'ended',
-    'emptied',
-    'loadedmetadata'
-  ]
   const onEvent = (event: Event) => {
     if (event.type === 'waiting' || event.type === 'emptied') buffering = true
     if (event.type === 'playing' || event.type === 'seeked' || event.type === 'loadedmetadata')
       buffering = false
     publishClock()
   }
-  eventNames.forEach((name) => element.addEventListener(name, onEvent))
+  const stopMedia = watchMediaEvents(getElement, {
+    playing: onEvent,
+    play: onEvent,
+    pause: onEvent,
+    waiting: onEvent,
+    seeking: onEvent,
+    seeked: onEvent,
+    ratechange: onEvent,
+    ended: onEvent,
+    emptied: onEvent,
+    loadedmetadata: onEvent
+  })
   const stopCommand = publisher.onCommand((command) => {
     if (command === 'play-pause' && music.state.musicUrl) {
       if (window.$audio.isPlay) void window.$audio.pause()
@@ -134,6 +135,6 @@ export function connectDesktopLyrics(element: HTMLAudioElement): () => void {
     stopState()
     stopWatch()
     stopCommand()
-    eventNames.forEach((name) => element.removeEventListener(name, onEvent))
+    stopMedia()
   }
 }

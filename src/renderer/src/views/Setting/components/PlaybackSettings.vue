@@ -51,6 +51,7 @@ async function clear() {
   if (!window.audioCache || busy.value) return
   busy.value = true
   try {
+    music.cancelPreload(true)
     stats.value = await window.audioCache.clear(music.state.musicUrl)
     feedback.value = stats.value.count
       ? '其他音频缓存已清理，当前播放的文件已保留。'

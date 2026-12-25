@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, nextTick, reactive, UnwrapRef, watch } from 'vue'
+import { ref, shallowRef, onMounted, onBeforeUnmount, nextTick, reactive, watch } from 'vue'
 import { useUserInfo } from '@/store'
 import { useMusicAction } from '@/store/music'
 import ProgressBar from '@/components/MusicPlayer/ProgressBar.vue'
@@ -8,7 +8,7 @@ import DetailLeft from '@/components/MusicPlayer/DetailLeft.vue'
 import DetailCenter from '@/components/MusicPlayer/DetailCenter.vue'
 import DetailRight from '@/components/MusicPlayer/DetailRight.vue'
 import DetailControls from '@/components/MusicPlayer/DetailControls.vue'
-import { ListenerName, useListener } from '@/components/MusicPlayer/listener'
+import { useListener } from '@/components/MusicPlayer/listener'
 import usePlayList, { playListState } from '@/layout/BaseAside/usePlayList'
 import '@lrc-player/core/dist/style.css'
 import Player from '@lrc-player/core'
@@ -17,24 +17,29 @@ import { reloadAudioSource } from '@/utils/musicSource'
 import { message } from '@/utils/message'
 import { useSettings } from '@/store/settings'
 import { connectDesktopLyrics } from '@/utils/desktopLyrics'
+import { watchMediaEvents } from '@/utils/mediaEvents'
+import { createPlaybackClock, supportsPlaybackClock } from '@/utils/playbackClock'
+import { playable, waitForPlayable } from '@/utils/standby'
 import { playbackSeconds, sameAudioSource } from '@/utils/playbackPosition'
+import { cancelSleepTimerOnTrackChange, finishSleepTimerOnTrackEnd } from '@/utils/sleepTimer'
 
 const orderStatus = ['icon-xihuan5', 'icon-xunhuan', 'icon-suijibofang', 'icon-danquxunhuan']
-type userAudio = {
-  play: (lengthen?: boolean) => Promise<undefined>
-  pause: (isNeed?: boolean, lengthen?: boolean) => Promise<undefined>
-} & Omit<HTMLAudioElement, 'pause' | 'play'>
 
 export interface MusicPlayerInstanceType {
-  el: UnwrapRef<userAudio>
-  isPlay: UnwrapRef<boolean>
+  el: HTMLAudioElement
+  isPlay: boolean
+  preload: typeof preload
+  hasPreload: typeof hasPreload
+  waitForPreload: typeof waitForPreload
+  preloadFailed: typeof preloadFailed
+  activatePreload: typeof activatePreload
   reset: (val: boolean) => void
   pause: typeof pause
   play: typeof play
   time: number
   oldTime: number
-  transitionIsPlay: UnwrapRef<boolean>
-  addListener: (listener: ListenerName) => void
+  transitionIsPlay: boolean
+  addListener: typeof addListener
   cutSongHandler: () => void
 }
 interface Props {
@@ -46,13 +51,19 @@ const store = useUserInfo()
 const props = defineProps<Props>()
 const emit = defineEmits(['playEnd', 'cutSong'])
 const isPlay = ref(false)
-const audio = ref<userAudio>()
+const firstDeck = shallowRef<HTMLAudioElement>()
+const secondDeck = shallowRef<HTMLAudioElement>()
+const audio = shallowRef<HTMLAudioElement>()
+const standby = shallowRef<HTMLAudioElement>()
+const clock = createPlaybackClock()
+const routedDeck = new WeakMap<HTMLAudioElement, HTMLAudioElement>()
+let canPrime: (() => boolean) | undefined
 const music = useMusicAction()
 const settings = useSettings()
 const flags = useFlags()
 const transitionIsPlay = ref(false)
 let stopDesktopLyrics: (() => void) | undefined
-const { addListener, executeListener } = useListener(audio)
+const { addListener, executeListener } = useListener()
 const { getPlayListDetailFn } = usePlayList()
 const player = new Player({
   click
@@ -74,8 +85,6 @@ function seeked() {
     return
   player.syncIndex()
 }
-let originPlay: HTMLMediaElement['play']
-let originPause: HTMLMediaElement['pause']
 let pendingPlay: Promise<undefined> | null = null
 let playController: AbortController | null = null
 let resumeTime: number | null = null
@@ -89,24 +98,117 @@ function cancelPendingPlay() {
 }
 
 watch(
-  () => props.songs.id,
-  () => {
+  () => music.state.songs.id,
+  (id) => {
+    cancelSleepTimerOnTrackChange(id)
     cancelPendingPlay()
     resumeTime = null
     timeState.stop = true
-  }
+  },
+  { flush: 'sync' }
 )
+
+function clearSource(element: HTMLAudioElement) {
+  element.removeAttribute('src')
+  element.load()
+}
+
+function setSource(deck: typeof audio, url: string) {
+  const previous = deck.value
+  if (!previous || (previous.getAttribute('src') || '') === url) return
+  if (!url) {
+    clearSource(previous)
+    return
+  }
+  // MediaElementSource 一旦绑定便不可撤销。第三方直链只能交给未绑定的元素。
+  const routed = supportsPlaybackClock(url)
+  let element = previous
+  if (routed) element = routedDeck.get(previous) ?? previous
+  else if (clock.routed(previous)) {
+    element = new Audio()
+    element.preload = 'auto'
+    routedDeck.set(element, previous)
+  }
+  if (element !== previous) {
+    element.oncanplay = previous.oncanplay
+    previous.oncanplay = null
+    clearSource(previous)
+    deck.value = element
+  }
+  clock.direct(element)
+  if (routed) element.crossOrigin = 'anonymous'
+  else element.removeAttribute('crossorigin')
+  element.src = url
+}
+
+function preload(url: string, valid?: () => boolean) {
+  clock.cancel()
+  canPrime = valid
+  setSource(standby, url)
+}
+
+function hasPreload(url: string) {
+  return !!standby.value && playable(standby.value, url)
+}
+
+function preloadFailed() {
+  return !!standby.value?.error
+}
+
+function waitForPreload(url: string, signal: AbortSignal) {
+  return waitForPlayable(standby.value!, url, signal)
+}
+
+function armClock() {
+  const current = audio.value
+  const next = standby.value
+  if (!current || !next || !canPrime || !isPlay.value || timeState.stop) return
+  clock.arm(
+    current,
+    next,
+    () =>
+      isPlay.value &&
+      !timeState.stop &&
+      current === audio.value &&
+      next === standby.value &&
+      !!canPrime?.() &&
+      playable(next, next.getAttribute('src') || '')
+  )
+}
+
+function activatePreload() {
+  const previous = audio.value!
+  const next = standby.value!
+  canPrime = undefined
+  clock.promote(previous, next)
+  clearInterval(timer)
+  finishTransition?.()
+  player.pause()
+  previous.oncanplay = null
+  previous.pause()
+  next.muted = previous.muted
+  next.playbackRate = previous.playbackRate
+  audio.value = next
+  standby.value = previous
+  setSource(standby, '')
+  if (next.readyState >= 2) executeListener('changeSong')
+}
 
 watch(
   () => props.src,
-  () => {
+  (src) => {
     music.mediaDuration = 0
+    if (audio.value?.getAttribute('src') !== src) clock.cancel()
+    setSource(audio, src)
+    updateMediaDuration()
   },
   { flush: 'sync' }
 )
 
 function setPlaybackTime(time: number) {
   if (!Number.isFinite(time) || time < 0) return
+  clock.cancel()
+  if (audio.value) clock.direct(audio.value)
   if (music.pendingPosition) {
     music.replacePositionRestore(time)
     time = music.pendingPosition?.time ?? time
@@ -175,7 +277,7 @@ function captureProgress() {
   ) {
     music.state.currentTime = element.ended
       ? 0
-      : playbackSeconds(element.currentTime, element.duration)
+      : playbackSeconds(clock.time(element), element.duration)
   }
   music.savePlaybackPosition(!!element?.ended && !music.pendingPosition)
   music.persistPlayback()
@@ -184,56 +286,92 @@ watch(() => [props.songs.id, props.src, music.pendingPosition?.token], applyRest
   flush: 'post'
 })
 
+function onAudioError() {
+  if (isLocalTrack(music.state.songs) && !pendingPlay) {
+    music.state.musicUrlExpiresAt = 0
+    isPlay.value = false
+    transitionIsPlay.value = false
+    player.pause()
+    message.error('无法读取本地音频，请检查文件是否存在或格式是否受支持')
+    return
+  }
+  if (music.state.musicUrl.startsWith('tinglan-audio:')) {
+    music.state.musicUrlExpiresAt = 0
+    // 音质切换中的失败由切换流程处理，避免并发重载同一音频元素。
+    if (playController && !pendingPlay) return
+    const id = music.state.songs.id
+    void (pendingPlay || Promise.resolve()).then(() => {
+      if (
+        music.state.songs.id === id &&
+        (isPlay.value || !!audio.value?.oncanplay) &&
+        audio.value?.error &&
+        music.state.musicUrl.startsWith('tinglan-audio:')
+      ) {
+        resumeTime ??= audio.value.currentTime
+        void play()
+      }
+    })
+  }
+}
+
+let firstLoad = true
 onMounted(() => {
+  audio.value = firstDeck.value!
+  standby.value = secondDeck.value!
+  // 只有正在播放的元素驱动进度、错误和切歌，预加载不会提前推进歌词或队列。
+  watchMediaEvents(() => audio.value, {
+    timeupdate,
+    loadedmetadata: () => {
+      applyRestoredPosition()
+      if (firstLoad) {
+        firstLoad = false
+        executeListener('handleFirstLoad')
+      }
+    },
+    loadeddata: () => {
+      applyRestoredPosition()
+      executeListener('changeSong')
+    },
+    canplay: applyRestoredPosition,
+    durationchange: applyRestoredPosition,
+    ended: end,
+    waiting: clock.cancel,
+    seeking: clock.cancel,
+    ratechange: clock.cancel,
+    seeked,
+    error: onAudioError
+  })
+  watchMediaEvents(() => standby.value, { canplay: armClock })
+  setSource(audio, props.src)
   window.addEventListener('beforeunload', captureProgress)
   applyRestoredPosition()
-  stopDesktopLyrics = connectDesktopLyrics(audio.value!)
-  player.mount(document.querySelector('.lyric-container') as HTMLDivElement, audio.value!)
-  originPlay = audio.value!.play as HTMLMediaElement['play']
-  originPause = audio.value!.pause as HTMLMediaElement['pause']
-  // 播放，音量过渡提高
-  audio.value!.play = play
-  // 音量过渡减少为0，然后暂停
-  audio.value!.pause = pause
-
-  audio.value?.addEventListener('error', () => {
-    if (isLocalTrack(music.state.songs) && !pendingPlay) {
-      music.state.musicUrlExpiresAt = 0
-      isPlay.value = false
-      transitionIsPlay.value = false
-      player.pause()
-      message.error('无法读取本地音频，请检查文件是否存在或格式是否受支持')
-      return
-    }
-    if (music.state.musicUrl.startsWith('tinglan-audio:')) {
-      music.state.musicUrlExpiresAt = 0
-      // 音质切换中的失败由切换流程处理，避免并发重载同一音频元素。
-      if (playController && !pendingPlay) return
-      const id = music.state.songs.id
-      void (pendingPlay || Promise.resolve()).then(() => {
-        if (
-          music.state.songs.id === id &&
-          (isPlay.value || !!audio.value?.oncanplay) &&
-          audio.value?.error &&
-          music.state.musicUrl.startsWith('tinglan-audio:')
-        ) {
-          resumeTime ??= audio.value.currentTime
-          void play()
-        }
-      })
+  stopDesktopLyrics = connectDesktopLyrics(() => audio.value!)
+  player.mount(document.querySelector('.lyric-container') as HTMLDivElement, {
+    get currentTime() {
+      return audio.value ? clock.time(audio.value) : 0
+    },
+    get seeking() {
+      return audio.value?.seeking ?? false
     }
   })
 })
-onUnmounted(() => {
+onBeforeUnmount(() => {
   captureProgress()
   window.removeEventListener('beforeunload', captureProgress)
   stopDesktopLyrics?.()
   cancelPendingPlay()
   clearInterval(timer)
+  finishTransition?.()
+  music.cancelPreload()
+  audio.value!.oncanplay = null
+  clock.dispose()
+  setSource(audio, '')
+  preload('')
   player.uninstall()
 })
 
-function play(lengthen: boolean = false): Promise<undefined> {
+function play(lengthen: boolean = false, seamless = false): Promise<undefined> {
+  music.setPendingPlayback(true)
   if (pendingPlay) return pendingPlay
   playController?.abort()
   playbackRevision++
@@ -242,7 +380,7 @@ function play(lengthen: boolean = false): Promise<undefined> {
   const controller = new AbortController()
   playController = controller
   isPlay.value = true
-  const task = startPlayback(lengthen, controller.signal).finally(() => {
+  const task = startPlayback(lengthen, controller.signal, seamless).finally(() => {
     if (playController === controller) {
       pendingPlay = null
       playController = null
@@ -255,11 +393,13 @@ function play(lengthen: boolean = false): Promise<undefined> {
 async function startPlayback(
   lengthen: boolean,
   signal: AbortSignal,
-  retriedCache = false
+  seamless: boolean,
+  retriedSource = false
 ): Promise<undefined> {
-  const element = audio.value!
+  let element = audio.value!
   const songId = music.state.songs.id
-  const isCurrent = () => !signal.aborted && music.state.songs.id === songId
+  const isCurrent = () =>
+    !signal.aborted && audio.value === element && music.state.songs.id === songId
   try {
     const expired = music.isMusicUrlExpired()
     const restoring = expired || resumeTime !== null
@@ -275,9 +415,10 @@ async function startPlayback(
         ))
       )
         return
-      if (!isCurrent()) return
       await nextTick()
-      if (!isCurrent()) return
+      if (signal.aborted || music.state.songs.id !== songId) return
+      // 缓存回退到跨域直链时，会切换到未绑定 Web Audio 的元素。
+      element = audio.value!
       await reloadAudioSource(element, () => resumeTime ?? element.currentTime, signal)
       if (!isCurrent()) return
     }
@@ -285,25 +426,31 @@ async function startPlayback(
       cutSongHandler()
       music.state.load = false
     }
-    element.volume = 0
-    await originPlay.call(element)
+    clock.connect(element)
+    element.volume = seamless ? Math.min(1, Math.max(0, Number(store.volume) || 0)) : 0
+    // 已经预启动的元素不再 play 第二次。先让本轮歌词和绑定完成切换。
+    if (seamless && !element.paused && !element.ended) await nextTick()
+    else await element.play()
     if (!isCurrent()) return
     resumeTime = null
     timeState.stop = false
-    music.state.currentTime = element.currentTime
+    music.state.currentTime = clock.time(element)
     if (music.state.lyric?.length && !music.state.lyric.notSupportedScroll) {
       // 暂停期间也可能调整进度，恢复时统一按当前音频时间校准歌词。
       player.play()
     }
     transitionIsPlay.value = true
-    await transitionVolume(store.volume, true, lengthen)
+    if (!seamless) await transitionVolume(store.volume, true, lengthen)
   } catch (error) {
     if (!isCurrent()) return
-    if (!retriedCache && music.state.musicUrl.startsWith('tinglan-audio:')) {
+    // 用户可能在预加载还没收到首包时切歌。此后才失败，也只刷新一次，不重复计入播放。
+    const cacheSource = music.state.musicUrl.startsWith('tinglan-audio:')
+    const failedHandoff = seamless && element.error && !isLocalTrack(music.state.songs)
+    if (!retriedSource && (cacheSource || failedHandoff)) {
       resumeTime ??= element.currentTime
       try {
-        if (await music.refreshMusicUrl(signal, true))
-          return await startPlayback(lengthen, signal, true)
+        if (await music.refreshMusicUrl(signal, cacheSource))
+          return await startPlayback(lengthen, signal, false, true)
       } catch {
         /* 远程回退也失败时显示统一播放错误。 */
       }
@@ -312,7 +459,7 @@ async function startPlayback(
     isPlay.value = false
     transitionIsPlay.value = false
     player.pause()
-    originPause.call(element)
+    element.pause()
     if (resumeTime !== null) music.state.musicUrlExpiresAt = 0
     console.error('恢复播放失败:', error)
     message.error(
@@ -327,14 +474,15 @@ async function startPlayback(
 watch(
   () => settings.state.audioQuality,
   async () => {
-    if (isLocalTrack(music.state.songs)) return
+    if (music.deferQualityChange() || isLocalTrack(music.state.songs)) return
     if (!audio.value || !music.state.songs.id || !music.state.musicUrl) return
+    clock.cancel()
     const wasPlaying = isPlay.value
     resumeTime ??= audio.value.currentTime
     cancelPendingPlay()
     finishTransition?.()
     clearInterval(timer)
-    originPause.call(audio.value)
+    audio.value.pause()
     audio.value.oncanplay = null
     player.pause()
     transitionIsPlay.value = false
@@ -374,6 +522,8 @@ watch(
 )
 
 function pause(isNeed: boolean = true, lengthen: boolean = false) {
+  clock.cancel()
+  if (isNeed) music.setPendingPlayback(false)
   cancelPendingPlay()
   const revision = playbackRevision
   audio.value!.oncanplay = null
@@ -381,6 +531,13 @@ function pause(isNeed: boolean = true, lengthen: boolean = false) {
   // 是否需要更新暂停标识， 什么时候不需要，就比如切换下一首歌的时候:
   // 这个时候会先调用pause暂停上一首进行过渡，然后在调用play播放，这个时候就不需要更新暂停标识
   isNeed && (isPlay.value = false)
+  if (audio.value!.ended) {
+    clearInterval(timer)
+    finishTransition?.()
+    player.pause()
+    transitionIsPlay.value = false
+    return Promise.resolve(undefined)
+  }
   return transitionVolume(volume, false, lengthen).then(() => {
     if (revision !== playbackRevision) return undefined
     player.pause()
@@ -419,7 +576,7 @@ function transitionVolume(
       audio.value!.volume = Math.max(audio.value!.volume - Math.max(volume / pauseVolume, 0.01), 0)
       if (audio.value!.volume <= 0) {
         clearInterval(timer)
-        originPause.call(audio.value)
+        audio.value!.pause()
         audio.value!.volume = Math.min(1, Math.max(0, Number(store.volume) || 0))
         resolve(undefined)
       }
@@ -446,10 +603,19 @@ const timeupdate = () => {
     !sameAudioSource(element.currentSrc, music.state.musicUrl)
   )
     return
+  // 首先保证当前歌曲的缓冲。短曲、拖到末段时不再等稳定播放三秒。
+  if (isPlay.value && !element.paused && !element.seeking && element.currentTime > 0) {
+    if (
+      element.duration - element.currentTime <= 20 ||
+      (element.currentTime >= 3 && element.readyState === HTMLMediaElement.HAVE_ENOUGH_DATA)
+    )
+      music.armPreload()
+    armClock()
+  }
   timeState.previousTime = music.state.currentTime
   music.state.currentTime = element.ended
     ? 0
-    : playbackSeconds(element.currentTime, element.duration)
+    : playbackSeconds(clock.time(element), element.duration)
 }
 
 const reset = (val: boolean) => {
@@ -462,10 +628,40 @@ const reset = (val: boolean) => {
   //  这样会导致进度条进度重置不及时
   timeState.stop = true // 在每次play方法时都会重置stop值
 }
-const end = () => {
+const end = async () => {
+  // 暂停与自然结束几乎同时发生时，已经排队的 ended 事件不应重新开播。
+  if (!isPlay.value) return
+  const element = audio.value
+  const endedCurrentTrack =
+    !timeState.stop && element?.ended && sameAudioSource(element.currentSrc, props.src)
+  if (!endedCurrentTrack) return
+  const tail = clock.tailMs(element, standby.value!)
+  if (tail > 0) {
+    const revision = playbackRevision
+    await new Promise((resolve) => setTimeout(resolve, tail))
+    if (
+      revision !== playbackRevision ||
+      audio.value !== element ||
+      !element.ended ||
+      !isPlay.value ||
+      timeState.stop
+    )
+      return
+  }
   timeState.stop = true
   resumeTime = null
+  player.pause()
   music.markPlaybackEnded()
+  // 先消耗本首定时，再分派下一首、单曲循环或临时待播。
+  if (finishSleepTimerOnTrackEnd(props.songs.id)) return
+  if (!music.canClearQueue) {
+    // 队列被清空时不会再开始下一首，播放按钮和歌词也要回到停止状态。
+    cancelPendingPlay()
+    clearInterval(timer)
+    finishTransition?.()
+    isPlay.value = false
+    transitionIsPlay.value = false
+  }
   emit('playEnd')
 }
 const setOrderHandler = () => {
@@ -496,17 +692,63 @@ const setOrderHandler = () => {
   music.getIntelliganceListHandler()
 }
 
-// 执行切换事件，随后暂停time监听器，等待歌曲加载完成后会打开
-const cutSongHandler = () => {
+function updateLyrics() {
+  const lines = music.state.lyric
+  if (!lines?.length || lines.notSupportedScroll) {
+    player.pause()
+    return
+  }
   const type = music.state.lrcMode === 1 ? 'lrc' : 'yrc'
-  if (music.state.lyric?.length && !music.state.lyric.notSupportedScroll) {
-    player.updateAudioLrc(music.state.lyric, type)
-  } else player.pause()
+  let timeline = lines as Parameters<typeof player.updateAudioLrc>[0]
+  const last = timeline[timeline.length - 1]
+  if (type === 'yrc' && !last.duration) {
+    // 逐行解析器将末句时长留为 0，渲染器却仍会跳到下一行。仅延长显示副本，
+    // 给 ended 留出余量，避免改写缓存、桌面歌词或逐字动画的时间轴。
+    const end = music.mediaDuration || Number(music.state.songs.dt) / 1000
+    const duration = end > last.time ? end - last.time + 1 : 24 * 60 * 60
+    timeline = timeline.slice()
+    timeline[timeline.length - 1] = { ...last, duration }
+  }
+  // updateAudioLrc 会把旧 index 当作新歌词的上一行，新歌可能更短。
+  player.index = 0
+  player.updateAudioLrc(timeline, type)
+  if (!isPlay.value || audio.value?.paused) player.pause()
+}
+
+// 直接接播时音频可能比网络歌词先到。只补上本次切歌的歌词，不重复派发切歌事件。
+let waitingLyricsFor: TrackId | undefined
+const cutSongHandler = () => {
+  waitingLyricsFor =
+    music.lyricLoading && !music.state.lyric?.length ? music.state.songs.id : undefined
+  updateLyrics()
   executeListener('cutSong')
 }
+watch(
+  () => music.state.lyric,
+  (lines) => {
+    if (
+      !lines?.length ||
+      waitingLyricsFor === undefined ||
+      waitingLyricsFor !== music.state.songs.id
+    )
+      return
+    waitingLyricsFor = undefined
+    updateLyrics()
+    if (!lines.notSupportedScroll && isPlay.value && !audio.value?.paused) {
+      player.syncIndex()
+      player.play()
+    }
+  },
+  { flush: 'post' }
+)
 
 const exposeObj = {
   el: audio,
+  preload,
+  hasPreload,
+  waitForPreload,
+  preloadFailed,
+  activatePreload,
   isPlay,
   reset,
   play,
@@ -517,7 +759,7 @@ const exposeObj = {
 }
 Object.defineProperty(exposeObj, 'time', {
   get(): number {
-    return audio.value!.currentTime
+    return clock.time(audio.value!)
   },
   set(time: number) {
     setPlaybackTime(time)
@@ -533,19 +775,8 @@ defineExpose(exposeObj)
 
 <template>
   <div class="bottom-container" :class="{ 'detail-player': flags.isOpenDetail }">
-    <audio
-      @timeupdate="timeupdate"
-      @loadedmetadata="applyRestoredPosition"
-      @loadeddata="applyRestoredPosition"
-      @canplay="applyRestoredPosition"
-      @durationchange="applyRestoredPosition"
-      @ended="end"
-      @seeked="seeked"
-      ref="audio"
-      class="plyr-audio"
-      :src="props.src"
-      preload="auto"
-    />
+    <audio ref="firstDeck" class="plyr-audio" preload="auto" />
+    <audio ref="secondDeck" class="plyr-audio" preload="auto" />
     <DetailControls
       v-show="flags.isOpenDetail"
       :songs="props.songs"

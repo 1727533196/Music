@@ -27,6 +27,7 @@ const icons = {
   'play-next': 'mdi-playlist-play',
   collection: 'mdi-playlist-plus',
   comment: 'mdi-comment-text-outline',
+  'remove-from-queue': 'mdi-playlist-remove',
   delete: 'mdi-trash-can-outline',
   correct: 'mdi-pencil-outline',
   open: 'mdi-playlist-music-outline'

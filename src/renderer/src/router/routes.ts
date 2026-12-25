@@ -32,6 +32,11 @@ export default [
     component: () => import('@/views/Library/index.vue')
   },
   {
+    path: '/offline-music',
+    name: 'offlineMusic',
+    component: () => import('@/views/OfflineMusic/index.vue')
+  },
+  {
     path: '/fm',
     name: 'fm',
     component: () => import('@/views/PrivateFm/index.vue')
