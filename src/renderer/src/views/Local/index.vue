@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppSelect from '@/components/AppSelect/index.vue'
+import ContextMenu from '@/components/ContextMenu/index.vue'
 import type { SelectOption, SelectValue } from '@/components/AppSelect/types'
 import { useLocalMusic } from '@/store/localMusic'
 import { useMusicAction } from '@/store/music'
@@ -48,6 +49,18 @@ const scrollArea = ref<HTMLElement>()
 const scrollTop = ref(0)
 const viewportHeight = ref(400)
 const focusedId = ref('')
+const songMenu = ref<{ showMenu: (event: MouseEvent) => Promise<void> }>()
+const menuTrack = ref<LocalTrack>()
+const menuItems = computed(() => [
+  {
+    label: '下一首播放',
+    value: 'play-next',
+    disabled:
+      music.state.songs.id === menuTrack.value?.id ||
+      music.playNextTracks.some((track) => track.id === menuTrack.value?.id)
+  },
+  { label: '加入待播列表', value: 'collection' }
+])
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 const rowHeight = 64
 const overscan = 5
@@ -146,6 +159,17 @@ function play(track = playableTracks.value[0]) {
 function enqueue(track: LocalTrack) {
   if (!track.local.missing && music.enqueueLocalTrack(track)) message.success('已加入待播列表')
 }
+function openSongMenu(event: MouseEvent, track: LocalTrack) {
+  if (track.local.missing) return
+  menuTrack.value = track
+  void songMenu.value?.showMenu(event)
+}
+function selectSongMenu(item: { value: string }) {
+  const track = library.state.tracks.find((entry) => entry.id === menuTrack.value?.id)
+  if (!track || track.local.missing) return
+  if (item.value === 'play-next' && music.enqueuePlayNext(track)) message.success('已加入手动点播')
+  if (item.value === 'collection') enqueue(track)
+}
 async function uploadToCloud(track: LocalTrack) {
   if (cloudUpload.busy || uploadConfirming.value || track.local.missing) return
   if (!user.isLogin || !getMusicAuthCookie()) {
@@ -224,6 +248,7 @@ async function navigateTrack(event: KeyboardEvent, index: number) {
 
 <template>
   <div class="local-page">
+    <ContextMenu ref="songMenu" :items="menuItems" @select="selectSongMenu" />
     <header class="local-heading">
       <div>
         <h1>本地音乐</h1>
@@ -479,12 +504,13 @@ async function navigateTrack(event: KeyboardEvent, index: number) {
                 <button
                   v-else
                   type="button"
-                  class="icon-button"
-                  :aria-label="`将 ${track.name} 加入待播列表`"
-                  title="加入待播列表"
-                  @click.stop="enqueue(track)"
+                  class="icon-button local-song-more"
+                  :aria-label="`${track.name}：更多操作`"
+                  aria-haspopup="menu"
+                  title="更多操作"
+                  @click.stop="openSongMenu($event, track)"
                 >
-                  <v-icon icon="mdi-playlist-plus" size="19" />
+                  <v-icon icon="mdi-dots-horizontal" size="19" />
                 </button>
                 <button
                   v-if="!track.local.missing"

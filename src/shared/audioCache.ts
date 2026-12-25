@@ -19,6 +19,7 @@ export interface AudioSource {
   duration: number
   cached: boolean
   details?: string
+  coverUrl?: string
 }
 export interface AudioCacheStats {
   bytes: number
@@ -26,12 +27,35 @@ export interface AudioCacheStats {
   pending: number
   limit: number
 }
+export interface AudioCacheTrackMetadata {
+  name: string
+  artists: string
+  album: string
+}
+export interface OfflineAudioEntry {
+  songId: number
+  quality: AudioQuality
+  duration: number
+  bytes: number
+  used: number
+  metadata?: AudioCacheTrackMetadata
+  coverUrl?: string
+}
+export type RemoveOfflineTrackResult = 'removed' | 'missing' | 'in-use'
+
 export interface AudioCacheAPI {
   find(key: AudioCacheKey): Promise<AudioSource | null>
+  list(scope: string): Promise<OfflineAudioEntry[]>
+  removeTrack(scope: string, songId: number, keepUrl?: string): Promise<RemoveOfflineTrackResult>
   prepare(
     value: AudioCacheKey & { url: string; size?: number; duration: number }
   ): Promise<AudioSource>
   details(key: AudioCacheKey, details: string): Promise<void>
+  rememberTrack(
+    key: AudioCacheKey,
+    metadata: AudioCacheTrackMetadata,
+    coverUrl?: string
+  ): Promise<void>
   invalidate(key: AudioCacheKey): Promise<void>
   stats(): Promise<AudioCacheStats>
   clear(keepUrl?: string): Promise<AudioCacheStats>

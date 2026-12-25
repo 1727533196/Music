@@ -1,7 +1,7 @@
 {
   "name": "music-installer",
   "productName": "Tinglan 安装程序",
-  "version": "1.0.3",
+  "version": "1.0.5",
   "description": "Tinglan 桌面音乐播放器 — 图形化安装程序",
   "main": "./out/main/index.js",
   "author": "YSH",

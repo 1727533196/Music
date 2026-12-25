@@ -111,6 +111,14 @@ export const useUserInfo = defineStore('userInfoId', {
     },
     loadCache() {
       const isLogin = JSON.parse(localStorage.getItem('IS_LOGIN') || 'false')
+      if (isLogin) {
+        this.isLogin = true
+        const menuConfig = localStorage.getItem('MENU_CONFIG')
+        if (menuConfig) this.asideMenuConfig = JSON.parse(menuConfig)
+        // 恢复离线播放前先确定账号，以免用匿名缓存的范围匹配。
+        const profile = localStorage.getItem('PROFILE')
+        if (profile) this.profile = JSON.parse(profile)
+      }
       const musicConfig = localStorage.getItem('MUSIC_CONFIG')
       if (musicConfig) {
         try {
@@ -120,18 +128,6 @@ export const useUserInfo = defineStore('userInfoId', {
         } catch {
           // 播放缓存损坏时正常打开应用，不影响本地音乐索引。
         }
-      }
-      if (!isLogin) {
-        return
-      }
-      this.isLogin = true
-      const menuConfig = localStorage.getItem('MENU_CONFIG')
-      if (menuConfig) {
-        this.asideMenuConfig = JSON.parse(menuConfig)
-      }
-      const profile = localStorage.getItem('PROFILE')
-      if (profile) {
-        this.profile = JSON.parse(profile)
       }
     }
   }

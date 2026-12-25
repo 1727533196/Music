@@ -1,4 +1,5 @@
 import { watch } from 'vue'
+import { watchMediaEvents } from './mediaEvents'
 import {
   getMusicDetail,
   getPlayListDetail,
@@ -66,14 +67,13 @@ export function connectPhoneRemote(): (() => void) | undefined {
   const music = useMusicAction()
   const user = useUserInfo()
   const player = window.$audio
-  const media = player.el
   const queueTracks = () =>
     (music.state.runtimeList?.tracks ?? []).filter(
       (track) => !isLocalTrack(track) || !track.local.missing
     )
   const clock = (): RemoteClock => ({
     currentId: music.state.songs.id ? String(music.state.songs.id) : null,
-    playing: !!music.state.musicUrl && !media.paused && !media.ended,
+    playing: !!music.state.musicUrl && !player.el.paused && !player.el.ended,
     position: seconds(music.state.currentTime),
     duration: seconds(music.mediaDuration) || seconds(music.state.songs.dt / 1000)
   })
@@ -120,12 +120,16 @@ export function connectPhoneRemote(): (() => void) | undefined {
     publishState,
     { flush: 'post' }
   )
-  const events = ['playing', 'pause', 'seeked', 'ended', 'loadedmetadata']
-  events.forEach((name) => media.addEventListener(name, publishClock))
-  const onTime = () => {
-    if (Date.now() - lastTick >= 1500) publishClock()
-  }
-  media.addEventListener('timeupdate', onTime)
+  const stopMedia = watchMediaEvents(() => player.el, {
+    playing: publishClock,
+    pause: publishClock,
+    seeked: publishClock,
+    ended: publishClock,
+    loadedmetadata: publishClock,
+    timeupdate: () => {
+      if (Date.now() - lastTick >= 1500) publishClock()
+    }
+  })
 
   function onStatus(status: { running: boolean; connected: number }) {
     if ((!status.running && running) || (attached > 0 && status.connected === 0)) generation++
@@ -153,21 +157,21 @@ export function connectPhoneRemote(): (() => void) | undefined {
     }
     if (command.action === 'play') {
       if (!music.state.musicUrl) return fail('请先选择要播放的歌曲。')
-      if (media.paused) await player.play()
-      return !media.paused ? ok : fail('暂时无法继续播放。')
+      if (player.el.paused) await player.play()
+      return !player.el.paused ? ok : fail('暂时无法继续播放。')
     }
     if (command.action === 'seek') {
       if (String(music.state.songs.id) !== command.trackId)
         return fail('当前歌曲已切换，请重新拖动。')
       const duration = seconds(music.mediaDuration)
-      if (!duration || !sameAudioSource(media.currentSrc, music.state.musicUrl))
+      if (!duration || !sameAudioSource(player.el.currentSrc, music.state.musicUrl))
         return fail('音频还未加载好，请稍后再拖动。')
       const target = Math.min(duration, command.position)
       player.time = target
       if (Math.abs(player.time - target) > 0.5) return fail('暂时无法定位到该进度。')
       music.state.currentTime = player.time
       publishClock()
-      if (media.paused) await player.play()
+      if (player.el.paused) await player.play()
       return ok
     }
     if (command.action === 'previous' || command.action === 'next') {
@@ -258,7 +262,6 @@ export function connectPhoneRemote(): (() => void) | undefined {
     stopTrack()
     offStatus()
     offCommand()
-    events.forEach((name) => media.removeEventListener(name, publishClock))
-    media.removeEventListener('timeupdate', onTime)
+    stopMedia()
   }
 }

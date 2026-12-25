@@ -14,6 +14,7 @@ type LibraryFilter = 'all' | 'created' | 'collected'
 const store = useUserInfo()
 const route = useRoute()
 const router = useRouter()
+const offlineAvailable = typeof window.audioCache?.list === 'function'
 const search = ref('')
 const loading = ref(false)
 const loadError = ref(false)
@@ -169,30 +170,42 @@ const imageFallback = (event: Event) => {
           {{ loading && !playlists.length ? '正在同步…' : `${filteredPlaylists.length} 张歌单` }}
         </span>
       </div>
-      <div v-if="store.isLogin" class="heading-actions">
+      <div v-if="store.isLogin || offlineAvailable" class="heading-actions">
         <button
+          v-if="offlineAvailable"
           type="button"
-          class="history-button"
-          aria-label="最近播放"
-          title="最近播放"
-          @click="router.push('/lately')"
+          class="history-button offline-library-button"
+          aria-label="离线可播"
+          title="离线可播"
+          @click="router.push('/offline-music')"
         >
-          <v-icon icon="mdi-history" size="20" /><span>最近播放</span>
+          <v-icon icon="mdi-cloud-off-outline" size="20" /><span>离线可播</span>
         </button>
-        <button
-          type="button"
-          class="icon-button refresh-button"
-          :disabled="loading"
-          :aria-busy="loading"
-          aria-label="刷新资料库"
-          title="刷新资料库"
-          @click="loadLibrary"
-        >
-          <v-icon icon="mdi-refresh" size="21" :class="{ spinning: loading }" />
-        </button>
-        <button type="button" class="create-button" @click="creatorVisible = true">
-          <v-icon icon="mdi-plus" size="19" /><span>新建歌单</span>
-        </button>
+        <template v-if="store.isLogin">
+          <button
+            type="button"
+            class="history-button"
+            aria-label="最近播放"
+            title="最近播放"
+            @click="router.push('/lately')"
+          >
+            <v-icon icon="mdi-history" size="20" /><span>最近播放</span>
+          </button>
+          <button
+            type="button"
+            class="icon-button refresh-button"
+            :disabled="loading"
+            :aria-busy="loading"
+            aria-label="刷新资料库"
+            title="刷新资料库"
+            @click="loadLibrary"
+          >
+            <v-icon icon="mdi-refresh" size="21" :class="{ spinning: loading }" />
+          </button>
+          <button type="button" class="create-button" @click="creatorVisible = true">
+            <v-icon icon="mdi-plus" size="19" /><span>新建歌单</span>
+          </button>
+        </template>
       </div>
     </header>
 
@@ -736,11 +749,11 @@ h1 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 24px 18px;
   }
-  .history-button {
+  .history-button:not(.offline-library-button) {
     width: var(--app-control-height, 36px);
     padding: 0;
   }
-  .history-button span {
+  .history-button:not(.offline-library-button) span {
     display: none;
   }
 }

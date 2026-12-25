@@ -11,6 +11,7 @@ import type { SearchAlbum, SearchArtist, SearchPlaylist } from '@/api/search'
 import { columns } from './config'
 import { searchTabs, useSearchResults } from './useSearchResults'
 import BestMatch from './components/BestMatch.vue'
+import DeviceSearchResults from './components/DeviceSearchResults.vue'
 import EntityCard from './components/EntityCard.vue'
 import SearchFeedback from './components/SearchFeedback.vue'
 
@@ -171,6 +172,10 @@ const skeletonCount = (total: number, pageSize: number) =>
         </div>
       </div>
     </header>
+    <DeviceSearchResults
+      v-if="keyword && (isOverview || activeTab === 'songs')"
+      :keyword="keyword"
+    />
     <div v-if="!keyword" class="search-invitation" role="status">
       <v-icon icon="mdi-magnify" size="36" aria-hidden="true" />
       <h2>想听什么？</h2>
@@ -179,10 +184,13 @@ const skeletonCount = (total: number, pageSize: number) =>
     <SearchFeedback
       v-else-if="isOverview && (overviewEmpty || overviewFailed)"
       :error="overviewFailed"
-      label="音乐"
+      label="在线音乐"
       @retry="retryOverview"
     />
     <div v-else class="search-results">
+      <h2 v-if="isOverview || activeTab === 'songs'" class="online-results-title">
+        {{ isOverview ? '在线结果' : '在线单曲' }}
+      </h2>
       <BestMatch
         v-if="isOverview"
         :song="bestSong"
@@ -487,6 +495,12 @@ const skeletonCount = (total: number, pageSize: number) =>
 }
 .category-select {
   width: 112px;
+}
+.online-results-title {
+  margin: 0;
+  color: var(--app-text);
+  font-size: 16px;
+  font-weight: 600;
 }
 .search-results {
   display: flex;

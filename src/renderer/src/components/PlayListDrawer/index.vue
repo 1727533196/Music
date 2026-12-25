@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import SongList from '@/components/SongList/index.vue'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { columns } from '@/components/PlayListDrawer/config'
 import { useMusicAction } from '@/store/music'
 import { useFlags } from '@/store/flags'
 import LocalQueue from './LocalQueue.vue'
-import { isLocalTrack } from '@/utils/playbackTrack'
+import { isLocalTrack, type TrackId } from '@/utils/playbackTrack'
 import type { GetMusicDetailData } from '@/api/musicList'
 
 interface Props {
@@ -29,8 +29,55 @@ const queueTracks = computed(() => {
 })
 const drawer = ref<HTMLElement | null>(null)
 const closeButton = ref<HTMLButtonElement | null>(null)
+const clearButton = ref<HTMLButtonElement | null>(null)
+const undoClearButton = ref<HTMLButtonElement | null>(null)
+const queueClearMessage = computed(() =>
+  music.state.songs.id && music.state.musicUrl && window.$audio?.isPlay
+    ? '待播已清空，当前歌曲播完后停止。'
+    : '待播已清空。'
+)
+const playNextHeading = useId()
 let opener: HTMLElement | null = null
 const close = () => emit('update:modelValue', false)
+const clearQueue = async () => {
+  const hadFocus = document.activeElement === clearButton.value
+  if (!music.clearWaitingQueue()) return
+  await nextTick()
+  if (hadFocus && props.modelValue) undoClearButton.value?.focus({ preventScroll: true })
+}
+watch(
+  () => music.canUndoQueueClear,
+  async (available) => {
+    if (available || !undoClearButton.value || document.activeElement !== undoClearButton.value)
+      return
+    await nextTick()
+    if (!props.modelValue) return
+    const target = music.canClearQueue ? clearButton.value : closeButton.value
+    target?.focus({ preventScroll: true })
+  }
+)
+const cancelPlayNext = async (id: TrackId, index: number) => {
+  music.removePlayNext(id)
+  await nextTick()
+  const buttons = drawer.value?.querySelectorAll<HTMLButtonElement>('.play-next-remove')
+  const next = buttons?.item(index) ?? buttons?.item(index - 1) ?? closeButton.value
+  next?.focus({ preventScroll: true })
+}
+const regularQueueRows = () =>
+  Array.from(drawer.value?.querySelectorAll<HTMLElement>('.song-sort-row') ?? [])
+const removeRegularTrack = async (id: TrackId) => {
+  const index = regularQueueRows().findIndex((row) => row.dataset.songId === String(id))
+  if (!music.removeFromQueue(id)) return
+  await nextTick()
+  if (!props.modelValue) return
+  const rows = regularQueueRows().filter((row) => row.dataset.songId !== String(id))
+  const row = rows[index] ?? rows[index - 1]
+  const control =
+    row?.querySelector<HTMLButtonElement>('.song-more, .queue-track-remove:not(:disabled)') ??
+    row?.querySelector<HTMLButtonElement>('button.list:not(:disabled)') ??
+    closeButton.value
+  control?.focus({ preventScroll: true })
+}
 const locatePlayingSong = () => {
   if (hasLocalTracks.value) {
     localQueue.value?.locate()
@@ -94,20 +141,71 @@ const handleKey = (event: KeyboardEvent) => {
         <h2>播放队列</h2>
         <span>{{ music.state.runtimeIds.length }} 首歌曲</span>
       </div>
-      <button
-        ref="closeButton"
-        type="button"
-        class="close-queue"
-        aria-label="关闭播放队列"
-        @click="close"
-      >
-        <v-icon icon="mdi-close" size="20" />
-      </button>
+      <div class="queue-heading-actions">
+        <button
+          ref="clearButton"
+          type="button"
+          class="queue-clear-button"
+          :disabled="!music.canClearQueue"
+          @click="clearQueue"
+        >
+          清空待播
+        </button>
+        <button
+          ref="closeButton"
+          type="button"
+          class="close-queue"
+          aria-label="关闭播放队列"
+          @click="close"
+        >
+          <v-icon icon="mdi-close" size="20" />
+        </button>
+      </div>
     </header>
-    <LocalQueue v-if="modelValue && hasLocalTracks" ref="localQueue" />
+    <div v-if="modelValue && music.canUndoQueueClear" class="queue-clear-notice">
+      <span role="status">{{ queueClearMessage }}</span>
+      <button
+        ref="undoClearButton"
+        type="button"
+        class="queue-undo-button"
+        aria-label="撤销清空待播"
+        @click="music.undoQueueClear()"
+      >
+        撤销
+      </button>
+    </div>
+    <section
+      v-if="modelValue && music.playNextTracks.length"
+      class="play-next-queue"
+      :aria-labelledby="playNextHeading"
+    >
+      <h3 :id="playNextHeading">手动点播</h3>
+      <ol class="play-next-tracks">
+        <li v-for="(track, index) in music.playNextTracks" :key="track.id">
+          <span class="play-next-index" aria-hidden="true">{{ index + 1 }}</span>
+          <span class="play-next-name" :title="track.name">{{ track.name }}</span>
+          <button
+            type="button"
+            class="play-next-remove"
+            :aria-label="`取消点播 ${track.name}`"
+            title="取消点播"
+            @click="cancelPlayNext(track.id, index)"
+          >
+            <v-icon icon="mdi-close" size="17" aria-hidden="true" />
+          </button>
+        </li>
+      </ol>
+    </section>
+    <LocalQueue
+      v-if="modelValue && hasLocalTracks"
+      ref="localQueue"
+      @remove-from-queue="removeRegularTrack"
+    />
     <SongList
       v-else-if="modelValue && music.state.runtimeIds.length"
       @play="music.getMusicUrlHandler"
+      @remove-from-queue="removeRegularTrack"
+      playback-queue
       :columns="columns"
       :loading="false"
       :songs="music.state.songs"
@@ -120,7 +218,7 @@ const handleKey = (event: KeyboardEvent) => {
       :is-need-title="false"
       :scroll="true"
     />
-    <div v-else-if="modelValue" class="queue-empty">
+    <div v-else-if="modelValue && !music.playNextTracks.length" class="queue-empty">
       <v-icon icon="mdi-playlist-music-outline" size="36" />
       <h3>队列还是空的</h3>
       <p>播放一首歌曲，从这里接着听。</p>
@@ -208,7 +306,52 @@ const handleKey = (event: KeyboardEvent) => {
     font-variant-numeric: tabular-nums;
   }
 }
-.close-queue {
+.queue-heading-actions,
+.queue-clear-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.queue-heading-actions {
+  flex-shrink: 0;
+}
+.queue-clear-notice {
+  flex-shrink: 0;
+  justify-content: space-between;
+  padding: 8px 16px 8px 20px;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--app-surface);
+  color: var(--app-secondary);
+  font-size: 12px;
+}
+.queue-clear-button,
+.queue-undo-button {
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--app-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  &:not(:disabled):hover {
+    background: var(--app-hover);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: 2px;
+  }
+}
+.queue-undo-button {
+  color: var(--app-accent);
+}
+.close-queue,
+.play-next-remove {
   display: grid;
   flex-shrink: 0;
   place-items: center;
@@ -227,6 +370,50 @@ const handleKey = (event: KeyboardEvent) => {
     outline: 2px solid var(--app-accent);
     outline-offset: 3px;
   }
+}
+.play-next-queue {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid var(--app-border);
+  h3 {
+    margin: 0 0 0 4px;
+    color: var(--app-muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+}
+.play-next-tracks {
+  max-height: min(24vh, 156px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 38px;
+    padding: 2px 4px;
+  }
+}
+.play-next-index {
+  flex: 0 0 20px;
+  color: var(--app-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.play-next-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 :deep(.song-list-container) {
   min-height: 0;

@@ -20,6 +20,8 @@ interface SettingsState {
   audioQuality: AudioQuality
   baseUrl: string
   lyricBg: 'rgb' | 'shader' | 'rhythm'
+  fluidBeat: boolean
+  fluidIntensity: number
   bold: boolean
   font: string
   themeMode: ThemeMode
@@ -30,16 +32,25 @@ export const useSettings = defineStore('settingsId', () => {
     audioQuality: 'lossless',
     baseUrl: import.meta.env.VITE_URL,
     lyricBg: 'shader',
+    fluidBeat: true,
+    fluidIntensity: 100,
     bold: false,
     font: DEFAULT_FONT,
     themeMode: 'system',
     accentColor: defaultAccentColor
   })
+  function normalizeFluid() {
+    if (typeof state.fluidBeat !== 'boolean') state.fluidBeat = true
+    state.fluidIntensity = Number.isFinite(state.fluidIntensity)
+      ? Math.max(0, Math.min(150, Math.round(state.fluidIntensity)))
+      : 100
+  }
   const initialState = JSON.parse(JSON.stringify(state))
   const $reset = () => setState(initialState)
 
   const setState = (values?: Partial<typeof state>) => {
     Object.assign(state, values)
+    normalizeFluid()
     if (!isAudioQuality(state.audioQuality)) state.audioQuality = 'lossless'
     if (!isThemeMode(state.themeMode)) state.themeMode = 'system'
     if (!isAccentColor(state.accentColor)) state.accentColor = defaultAccentColor
@@ -62,6 +73,7 @@ export const useSettings = defineStore('settingsId', () => {
         ;(document.querySelector('#app') as HTMLDivElement)!.style.fontFamily =
           parsedStore.font || ''
         Object.assign(state, parsedStore)
+        normalizeFluid()
         if (!isAudioQuality(state.audioQuality)) state.audioQuality = 'lossless'
         if (!isThemeMode(state.themeMode)) state.themeMode = 'system'
         if (!isAccentColor(state.accentColor)) state.accentColor = defaultAccentColor
